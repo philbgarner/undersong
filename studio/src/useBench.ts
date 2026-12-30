@@ -1,7 +1,11 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { createLog } from 'atomic-tui'
-import { beatSeconds, createEngine, fitLength, uniqueId, type AudioInput, type Changes } from '../../src/index.ts'
-import { audioFiles, benchCue, defaultPlays, EMPTY_BENCH, type Area, type Bench, type BenchStem } from './bench.ts'
+import {
+  beatSeconds, createEngine, fitLength, packProject, PROJECT_EXTENSION, serializeProject, SETTINGS_EXTENSION, uniqueFileName, uniqueId,
+  unpackProject, type Changes,
+} from '../../src/index.ts'
+import { download, pickFiles } from './browserFiles.ts'
+import { audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, projectBench, type Area, type Bench, type BenchStem } from './bench.ts'
 import { demoTones } from './demoTones.ts'
 
 /** More than this between a file and whole bars is worth a warning. In seconds. */
@@ -10,6 +14,8 @@ export const START_VOLUME = 0.8
 
 const engine = createEngine({ volume: START_VOLUME })
 const log = createLog()
+/** The audio files as they came, by the id of their stem, to be saved again. */
+const sources = new Map<string, Blob>()
 const WARNING = { color: '#e8a020' }
 
 const inWords = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -32,6 +38,11 @@ export function useBench() {
   const [bench, setBench] = useState<Bench>(EMPTY_BENCH)
   const [inside, setInside] = useState<ReadonlySet<Area>>(new Set())
   const [loading, setLoading] = useState(false)
+  /** The bench as it was last saved or opened. */
+  const [saved, setSaved] = useState(bench)
+  /** What is to replace this project, once the user agrees to lose what is there. */
+  const [waiting, setWaiting] = useState<File | 'new' | null>(null)
+  const unsaved = bench !== saved && bench.stems.length > 0
 
   useEffect(() => engine.setCue(benchCue(bench)), [bench])
 
@@ -39,11 +50,11 @@ export function useBench() {
   const changeStem = (id: string, part: Partial<Omit<BenchStem, 'id'>>) =>
     setBench((old) => ({ ...old, stems: old.stems.map((stem) => (stem.id === id ? { ...stem, ...part } : stem)) }))
 
-  async function add(sources: readonly { name: string; input: AudioInput }[], grid: Partial<Bench> = {}) {
+  async function add(files: readonly { name: string; input: Blob }[], grid: Partial<Bench> = {}) {
     setLoading(true)
     const timed = { ...bench, ...grid }
     const taken = bench.stems.map((stem) => stem.id)
-    const jobs = sources.map(({ name, input }) => {
+    const jobs = files.map(({ name, input }) => {
       const id = uniqueId(name.replace(/\.\w+$/, ''), taken)
       taken.push(id)
       return { id, name, input }
@@ -52,6 +63,7 @@ export function useBench() {
       jobs.map(async ({ id, name, input }) => {
         try {
           const { duration } = await engine.setAudio(id, input)
+          sources.set(id, input)
           return { id, name, duration, ...fitLength(timed, duration) }
         } catch (error) {
           log.add(`${name} can't be used: ${inWords(error)}`, WARNING)
@@ -78,8 +90,79 @@ export function useBench() {
     setLoading(false)
   }
 
+  /** Empties the engine, for another project. */
+  function clear() {
+    engine.stop()
+    engine.reset()
+    setInside(new Set())
+    for (const id of sources.keys()) engine.removeAudio(id)
+    sources.clear()
+  }
+
+  async function open(file: File) {
+    setLoading(true)
+    try {
+      const { project, audio } = await unpackProject(file)
+      // Everything is tried before anything is replaced, so a bad file costs nothing.
+      const buffers = await Promise.all(
+        [...audio].map(async ([id, blob]) => [id, await engine.context.decodeAudioData(await blob.arrayBuffer())] as const),
+      )
+      const next = projectBench(project, new Map(buffers.map(([id, { duration }]) => [id, duration])))
+      clear()
+      for (const [id, blob] of audio) sources.set(id, blob)
+      await Promise.all(buffers.map(([id, buffer]) => engine.setAudio(id, buffer)))
+      setBench(next)
+      setSaved(next)
+      log.add(`opened ${file.name}: ${next.stems.length} stems`)
+    } catch (error) {
+      log.add(`${file.name} can't be opened: ${inWords(error)}`, WARNING)
+    }
+    setLoading(false)
+  }
+
+  function replaceWith(next: File | 'new') {
+    setWaiting(null)
+    if (next !== 'new') return void open(next)
+    clear()
+    setBench(EMPTY_BENCH)
+    setSaved(EMPTY_BENCH)
+    log.add('new project')
+  }
+
+  function replaceOrAsk(next: File | 'new') {
+    if (unsaved) setWaiting(next)
+    else replaceWith(next)
+  }
+
+  const fileName = (extension: string) => uniqueFileName(`${bench.name.trim() || 'music'}${extension}`, [])
+
+  async function save() {
+    setLoading(true)
+    try {
+      const name = fileName(PROJECT_EXTENSION)
+      download(name, await packProject(benchProject(bench), sources))
+      setSaved(bench)
+      log.add(`saved as ${name}, in your downloads`)
+    } catch (error) {
+      log.add(`It can't be saved: ${inWords(error)}`, WARNING)
+    }
+    setLoading(false)
+  }
+
+  function exportSettings() {
+    try {
+      const name = fileName(SETTINGS_EXTENSION)
+      download(name, new Blob([serializeProject(benchProject(bench))], { type: 'application/json' }))
+      log.add(`exported as ${name}, without the audio. To open it here again, save the project too.`)
+    } catch (error) {
+      log.add(`It can't be exported: ${inWords(error)}`, WARNING)
+    }
+  }
+
   function addFiles(files: Iterable<File>) {
     const all = [...files]
+    const project = all.find((file) => file.name.toLowerCase().endsWith('.zip'))
+    if (project) return replaceOrAsk(project)
     const audio = audioFiles(all)
     if (audio.length < all.length) log.add(`${all.length - audio.length} of the files are not audio`, WARNING)
     if (audio.length > 0) void add(audio.map((file) => ({ name: file.name, input: file })))
@@ -100,8 +183,23 @@ export function useBench() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!unsaved) return
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', ask)
+    return () => window.removeEventListener('beforeunload', ask)
+  }, [unsaved])
+
   return {
     bench,
+    unsaved,
+    waiting,
+    replace: () => waiting && replaceWith(waiting),
+    newProject: () => replaceOrAsk('new'),
+    forgetWaiting: () => setWaiting(null),
+    save: () => void save(),
+    exportSettings,
+    openProject: () => pickFiles('.zip', false, ([file]) => file && replaceOrAsk(file)),
     inside,
     loading,
     log,
@@ -110,21 +208,14 @@ export function useBench() {
 
     removeStem(id: string) {
       engine.removeAudio(id)
+      sources.delete(id)
       setBench((old) => ({ ...old, stems: old.stems.filter((stem) => stem.id !== id) }))
     },
 
-    pickFiles() {
-      const input = document.createElement('input')
-      input.type = 'file'
-      input.accept = 'audio/*'
-      input.multiple = true
-      input.onchange = () => addFiles(input.files ?? [])
-      input.click()
-    },
+    pickFiles: () => pickFiles('audio/*', true, addFiles),
 
     addDemo() {
-      const tones = demoTones(engine.context.sampleRate).map(({ name, buffer }) => ({ name, input: buffer }))
-      void add(tones, bench.stems.length === 0 ? { bpm: 120, beatsPerBar: 4 } : {})
+      void add(demoTones(engine.context.sampleRate), bench.stems.length === 0 ? { bpm: 120, beatsPerBar: 4 } : {})
     },
 
     play: () => engine.start(),

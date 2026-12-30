@@ -54,6 +54,25 @@ cue = addState(cue, { id: 'base', name: 'Base', section: 'calm' })
   mid-bar, as far into its first bar as the music is, so the beat goes on.
 - `fade` is a crossfade here. Keep it short, about 0.02: the first beat of the new section is under it.
 
+## Projects
+
+A project is one or more cues and the sounds they use. It can be written in two ways, with the same content:
+
+- **A project file**, `name.undersong.zip`: everything in one file. It is a plain zip with `project.json` and the folder `audio/`.
+- **The settings alone**, `name.undersong.json`: only that `project.json`, for a game or editor that keeps the sounds itself.
+
+```ts
+const file = await packProject(project, audio)           // audio: a Map from asset id to Blob
+const { project, audio } = await unpackProject(file)
+
+const text = serializeProject(project)
+const settings = parseProject(text)
+for (const { id, file } of settings.assets) await engine.setAudio(id, mySoundNamed(file))
+engine.setCue(settings.cues[0])
+```
+
+`assets` gives each sound an `id`, which stems use, and its `file` name. Reading checks everything, and throws with what is wrong.
+
 ## Audio
 
 - Stems are looped over whole bars, so their length should be a whole number of bars. A few milliseconds more or less are put right.
@@ -72,7 +91,7 @@ npm run studio:install   # once
 npm run dev
 ```
 
-Files stay in the browser tab. "Add demo tones" makes some if you have none.
+Files stay in the browser: nothing is uploaded. "Add demo tones" makes some if you have none.
 
 ## Commands
 

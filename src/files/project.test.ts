@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest'
+import { addRule, addSection, addState, addStem, createCue } from '../model/ops.ts'
+import { parseProject, serializeProject, uniqueFileName, type Project } from '../model/project.ts'
+import { packProject, unpackProject } from './projectFile.ts'
+import { readZip, writeZip } from './zip.ts'
+
+let cue = addSection(createCue({ id: 'crypt', name: 'Crypt ♪' }), { name: 'a', bars: 4 })
+cue = addStem(addStem(cue, { name: 'x', assetId: 'x', section: 'a' }), { name: 'y', assetId: 'y', volume: 0.5 })
+cue = { ...addState(cue, { name: 'base', section: 'a', mix: { y: 0.3 } }), initial: 'base' }
+cue = addRule(cue, { on: 'enter', off: 'leave', target: '1', state: 'base', priority: 2 })
+const project: Project = { assets: [{ id: 'x', file: 'x é.ogg' }, { id: 'y', file: 'y.ogg' }], cues: [cue] }
+const audio = new Map([['x', new Blob(['sound of x'])], ['y', new Blob(['sound of y'])]])
+const bytesOf = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer())
+/** Where these bytes, given as a text of them, are in the data. */
+const find = (data: Uint8Array, bytes: string) => String.fromCharCode(...data).indexOf(bytes)
+const broken = (change: (json: Record<string, never>) => unknown) => () => {
+  const json = JSON.parse(serializeProject(project))
+  change(json)
+  parseProject(JSON.stringify(json))
+}
+
+describe('project.json', () => {
+  it('comes back the same', () => {
+    expect(parseProject(serializeProject(project))).toEqual(project)
+  })
+  it('says what is wrong with another file', () => {
+    expect(() => parseProject('hello')).toThrow(/JSON/)
+    expect(() => parseProject('{}')).toThrow(/not an undersong project/)
+    expect(broken((json) => Object.assign(json, { version: 2 }))).toThrow(/newer/)
+    expect(broken((json: any) => delete json.cues[0].bpm)).toThrow('The project, cues 1 has no number "bpm"')
+    expect(broken((json: any) => (json.cues[0].states[0].mix.y = 'loud'))).toThrow(/mix has no number "y"/)
+    expect(broken((json: any) => (json.cues[0].rules[0].quantize = 'soon'))).toThrow(/unknown timing/)
+    expect(broken((json: any) => json.assets.pop())).toThrow(/uses the sound "y"/)
+    expect(broken((json: any) => (json.assets[0].file = '../x.ogg'))).toThrow(/can't be a file name/)
+    expect(broken((json: any) => (json.assets[0].file = 'Y.ogg'))).toThrow(/Two sounds/)
+  })
+  it('makes file names that are safe and free', () => {
+    expect(uniqueFileName('a/b:c.ogg', [])).toBe('a_b_c.ogg')
+    expect(uniqueFileName('Drums.ogg', ['drums.ogg', 'drums-2.ogg'])).toBe('Drums-3.ogg')
+    expect(uniqueFileName('..', [])).toBe('audio')
+  })
+})
+
+describe('the project file', () => {
+  it('comes back the same, with its audio', async () => {
+    const back = await unpackProject(await packProject(project, audio))
+    expect(back.project).toEqual(project)
+    expect(await back.audio.get('x')!.text()).toBe('sound of x')
+    expect(await back.audio.get('y')!.text()).toBe('sound of y')
+  })
+  it('refuses missing or damaged audio, and other files', async () => {
+    await expect(packProject(project, new Map())).rejects.toThrow(/missing/)
+    const bytes = await bytesOf(await packProject(project, audio))
+    bytes[find(bytes, 'sound of x')] = 0
+    await expect(unpackProject(new Blob([bytes]))).rejects.toThrow(/x é.ogg.*checksum/)
+    await expect(unpackProject(new Blob(['no zip at all, but long enough']))).rejects.toThrow(/not a zip/)
+    await expect(unpackProject(await writeZip(new Map([['a', new Blob(['a'])]])))).rejects.toThrow(/project\.json/)
+  })
+  it('reads compressed files too', async () => {
+    const content = new Blob(['again and again and again and again'])
+    const packed = await new Response(content.stream().pipeThrough(new CompressionStream('deflate-raw'))).blob()
+    const CENTRAL = 'PK\u0001\u0002'
+    const plain = await bytesOf(await writeZip(new Map([['a', content]])))
+    const checksum = new DataView(plain.buffer).getUint32(find(plain, CENTRAL) + 16, true)
+    // Turn a stored entry into a compressed one: method, checksum and full size in the central record.
+    const zip = await bytesOf(await writeZip(new Map([['a', packed]])))
+    const view = new DataView(zip.buffer, find(zip, CENTRAL))
+    view.setUint16(10, 8, true)
+    view.setUint32(16, checksum, true)
+    view.setUint32(24, content.size, true)
+    const read = async () => new TextDecoder().decode(await (await readZip(new Blob([zip]))).get('a')!())
+    expect(await read()).toBe(await content.text())
+    view.setUint32(24, 5, true)
+    await expect(read()).rejects.toThrow(/longer/)
+  })
+})

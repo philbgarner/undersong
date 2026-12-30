@@ -14,3 +14,7 @@ export {
   type StemChange,
   type StemSnapshot,
 } from './engine/engine.ts'
+export {
+  parseProject, PROJECT_VERSION, serializeProject, uniqueFileName, validateProject, type Asset, type Project,
+} from './model/project.ts'
+export { packProject, PROJECT_EXTENSION, SETTINGS_EXTENSION, unpackProject } from './files/projectFile.ts'

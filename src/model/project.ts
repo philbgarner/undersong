@@ -1,0 +1,166 @@
+import type { Cue, MixState, Rule, Section, Stem } from './types.ts'
+import { validateCue } from './validate.ts'
+
+export const PROJECT_VERSION = 1
+
+/** A sound that stems use, by its id. */
+export interface Asset {
+  id: string
+  /** Its file name, without a folder. No two assets have the same. */
+  file: string
+}
+
+/** Everything but the audio itself: what `project.json` holds, and what a game needs next to its own sounds. */
+export interface Project {
+  assets: readonly Asset[]
+  cues: readonly Cue[]
+}
+
+/** A file name that is safe on every system and that none of `taken` has. */
+export function uniqueFileName(name: string, taken: Iterable<string>): string {
+  // eslint-disable-next-line no-control-regex
+  const safe = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+|[. ]+$/g, '') || 'audio'
+  const used = new Set([...taken].map((one) => one.toLowerCase()))
+  const dot = safe.lastIndexOf('.')
+  const [base, end] = dot > 0 ? [safe.slice(0, dot), safe.slice(dot)] : [safe, '']
+  let file = safe
+  for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base}-${n}${end}`
+  return file
+}
+
+/** What is wrong with a project, in words. Empty when it can be used. */
+export function validateProject({ assets, cues }: Project): string[] {
+  const problems: string[] = []
+  const ids = new Set<string>()
+  const files: string[] = []
+  for (const { id, file } of assets) {
+    if (ids.has(id)) problems.push(`Two sounds have the id "${id}"`)
+    if (file !== uniqueFileName(file, [])) problems.push(`"${file}" can't be a file name`)
+    else if (file !== uniqueFileName(file, files)) problems.push(`Two sounds have the file name "${file}"`)
+    ids.add(id)
+    files.push(file)
+  }
+  const cueIds = new Set<string>()
+  for (const cue of cues) {
+    if (cueIds.has(cue.id)) problems.push(`Two cues have the id "${cue.id}"`)
+    cueIds.add(cue.id)
+    problems.push(...validateCue(cue).map((problem) => `${cue.name}: ${problem}`))
+    for (const { name, assetId } of cue.stems) {
+      if (!ids.has(assetId)) problems.push(`${cue.name}: stem "${name}" uses the sound "${assetId}", which doesn't exist`)
+    }
+  }
+  return problems
+}
+
+function insist(problems: string[], what: string) {
+  if (problems.length > 0) throw new Error(`${what} ${problems.join('. ')}.`)
+}
+
+/** The text of `project.json`. Throws on a project that validateProject rejects. */
+export function serializeProject(project: Project): string {
+  insist(validateProject(project), "The project can't be saved.")
+  const { assets, cues } = project
+  return `${JSON.stringify({ format: 'undersong', version: PROJECT_VERSION, assets, cues }, null, 2)}\n`
+}
+
+// Reading. The text can come from anywhere, so every field is checked, and what isn't known is left out.
+
+type Fields = Record<string, unknown>
+
+function fields(value: unknown, where: string): Fields {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`${where} is not an object`)
+  return value as Fields
+}
+
+function text(from: Fields, key: string, where: string): string {
+  const value = from[key]
+  if (typeof value !== 'string') throw new Error(`${where} has no text "${key}"`)
+  return value
+}
+
+function number(from: Fields, key: string, where: string): number {
+  const value = from[key]
+  if (typeof value !== 'number') throw new Error(`${where} has no number "${key}"`)
+  return value
+}
+
+function list<T>(from: Fields, key: string, where: string, read: (item: Fields, where: string) => T): T[] {
+  const value = from[key]
+  if (!Array.isArray(value)) throw new Error(`${where} has no list "${key}"`)
+  return value.map((item, i) => read(fields(item, `${where}, ${key} ${i + 1}`), `${where}, ${key} ${i + 1}`))
+}
+
+/** A field that may be left out, as something to spread. */
+function optional<K extends string, T>(from: Fields, key: K, where: string, read: (from: Fields, key: string, where: string) => T) {
+  return (from[key] === undefined ? {} : { [key]: read(from, key, where) }) as { [key in K]?: T }
+}
+
+const readStem = (from: Fields, where: string): Stem => ({
+  id: text(from, 'id', where),
+  name: text(from, 'name', where),
+  assetId: text(from, 'assetId', where),
+  volume: number(from, 'volume', where),
+  ...optional(from, 'section', where, text),
+})
+
+const readSection = (from: Fields, where: string): Section => ({
+  id: text(from, 'id', where),
+  name: text(from, 'name', where),
+  bars: number(from, 'bars', where),
+})
+
+function readState(from: Fields, where: string): MixState {
+  const mix = fields(from.mix, `${where}, mix`)
+  return {
+    id: text(from, 'id', where),
+    name: text(from, 'name', where),
+    mix: Object.fromEntries(Object.keys(mix).map((stem) => [stem, number(mix, stem, `${where}, mix`)])),
+    ...optional(from, 'section', where, text),
+  }
+}
+
+const readRule = (from: Fields, where: string): Rule => ({
+  id: text(from, 'id', where),
+  on: text(from, 'on', where),
+  ...optional(from, 'off', where, text),
+  ...optional(from, 'target', where, text),
+  state: text(from, 'state', where),
+  // An unknown one is refused by validateCue.
+  quantize: text(from, 'quantize', where) as Rule['quantize'],
+  fade: number(from, 'fade', where),
+  ...optional(from, 'priority', where, number),
+})
+
+const readCue = (from: Fields, where: string): Cue => ({
+  id: text(from, 'id', where),
+  name: text(from, 'name', where),
+  bpm: number(from, 'bpm', where),
+  beatsPerBar: number(from, 'beatsPerBar', where),
+  bars: number(from, 'bars', where),
+  stems: list(from, 'stems', where, readStem),
+  ...(from.sections === undefined ? {} : { sections: list(from, 'sections', where, readSection) }),
+  states: list(from, 'states', where, readState),
+  ...optional(from, 'initial', where, text),
+  rules: list(from, 'rules', where, readRule),
+})
+
+/** Reads what serializeProject wrote. Throws, saying what is wrong, on anything else. */
+export function parseProject(json: string): Project {
+  let value: unknown
+  try {
+    value = JSON.parse(json)
+  } catch {
+    throw new Error("This is not an undersong project: it isn't JSON")
+  }
+  const from = fields(value, 'The project')
+  if (from.format !== 'undersong') throw new Error('This is not an undersong project')
+  const version = number(from, 'version', 'The project')
+  if (version > PROJECT_VERSION) throw new Error('This project was made with a newer version of undersong')
+  if (version !== PROJECT_VERSION) throw new Error(`Unknown project version ${version}`)
+  const project: Project = {
+    assets: list(from, 'assets', 'The project', (item, where) => ({ id: text(item, 'id', where), file: text(item, 'file', where) })),
+    cues: list(from, 'cues', 'The project', readCue),
+  }
+  insist(validateProject(project), "The project can't be used.")
+  return project
+}

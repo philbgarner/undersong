@@ -1,6 +1,9 @@
 // The bench is simpler than a cue: every stem plays always, never, or while the player is in one area. An area either
 // adds its stems to the others, or its stems take the place of what played.
-import { addRule, addSection, addState, addStem, createCue, fitLength, type Cue, type Quantize } from '../../src/index.ts'
+import {
+  addRule, addSection, addState, addStem, createCue, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
+  type Project, type Quantize,
+} from '../../src/index.ts'
 
 export const AREAS = ['1', '2', '3', '4'] as const
 export type Area = (typeof AREAS)[number]
@@ -19,6 +22,7 @@ export interface BenchStem {
 export type Mode = 'layers' | 'loops'
 
 export interface Bench {
+  name: string
   mode: Mode
   bpm: number
   beatsPerBar: number
@@ -33,7 +37,7 @@ export interface Bench {
 export const MODE_FADE: Readonly<Record<Mode, number>> = { layers: 0.5, loops: 0.02 }
 
 export const EMPTY_BENCH: Bench = {
-  mode: 'layers', bpm: 120, beatsPerBar: 4, bars: 4, quantize: 'bar', fade: MODE_FADE.layers, stems: [],
+  name: 'My music', mode: 'layers', bpm: 120, beatsPerBar: 4, bars: 4, quantize: 'bar', fade: MODE_FADE.layers, stems: [],
 }
 
 /** The first stem always plays, and every next one gets the next area, until they run out. */
@@ -75,6 +79,41 @@ function layersCue({ stems, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cu
     cue = addRule(cue, { on: 'enter', off: 'leave', target: area, state: areaId(area), quantize, fade })
   }
   return cue
+}
+
+/** The bench as it is saved. */
+export function benchProject(bench: Bench): Project {
+  const files: string[] = []
+  const assets = bench.stems.map(({ id, name }) => {
+    const file = uniqueFileName(name, files)
+    files.push(file)
+    return { id, file }
+  })
+  return { assets, cues: [{ ...benchCue(bench), id: uniqueId(bench.name, []), name: bench.name }] }
+}
+
+/** The bench a project was saved from. `durations` has the length of each asset. Throws when it holds more than a bench can show. */
+export function projectBench(project: Project, durations: ReadonlyMap<string, number>): Bench {
+  const [cue] = project.cues
+  if (!cue || project.cues.length > 1) throw new Error('The studio opens only projects with one piece of music')
+  const { name, bpm, beatsPerBar, bars } = cue
+  const mode: Mode = cue.sections?.length ? 'loops' : 'layers'
+  const placeOf = (stem: string, section: string | undefined): Plays => {
+    const place = mode === 'loops' ? section : cue.states.find((state) => Object.hasOwn(state.mix, stem))?.id
+    return place === 'always' ? place : (AREAS.find((area) => areaId(area) === place) ?? 'never')
+  }
+  const stems = cue.stems.map(({ id, name, volume, section }) => ({
+    id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section),
+  }))
+  const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
+  const bench: Bench = { name, mode, bpm, beatsPerBar, bars, quantize, fade, stems }
+  // Whatever got lost on the way would be lost for good at the next save.
+  const inOrder = (one: Project) => {
+    const [only] = parseProject(serializeProject(one)).cues
+    return JSON.stringify({ ...only, id: '', stems: [...(only?.stems ?? [])].sort((a, b) => (a.id < b.id ? -1 : 1)) })
+  }
+  if (inOrder(benchProject(bench)) !== inOrder(project)) throw new Error('It has rules or states that the studio can\'t show yet')
+  return bench
 }
 
 const AUDIO_NAME = /\.(ogg|oga|opus|mp3|wav|flac|m4a|aac|webm)$/i

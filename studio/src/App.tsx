@@ -1,10 +1,11 @@
 import { useCallback, useState } from 'react'
 import type { CellPainter, ListItem } from 'atomic-tui'
 import {
-  Button, Column, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextField, TuiRoot, useTheme,
+  Button, Column, Dialog, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextField, TuiRoot, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, type Quantize } from '../../src/index.ts'
 import { AREAS, MODE_FADE, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { MenuBar, type BarMenu } from './MenuBar.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
 import { useTour } from './useTour.ts'
 import { METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
@@ -14,6 +15,16 @@ const PLAYS: ListItem[] = [
   ...AREAS.map((area) => ({ id: area, label: `in area ${area}` })),
   { id: 'never', label: 'never' },
 ]
+const REPLACE = [
+  { id: 'keep', label: 'Keep this one' },
+  { id: 'go', label: 'Lose them' },
+]
+const CLOSE = [{ id: 'close', label: 'Close' }]
+const ABOUT = `undersong studio
+
+Adaptive music for web games. MIT licence.
+
+Font: IBM VGA 9x16 from the Ultimate Oldschool PC Font Pack by VileR (int10h.org), CC BY-SA 4.0.`
 const MODES: ListItem[] = [
   { id: 'layers', label: 'adds a layer' },
   { id: 'loops', label: 'switches the loop' },
@@ -127,21 +138,74 @@ function StemRow({ stem, live, playing, onChange, onRemove }: StemRowProps) {
 
 function Studio() {
   const bench = useBench()
-  const { mode, bpm, beatsPerBar, bars, quantize, fade, stems } = bench.bench
+  const { name, mode, bpm, beatsPerBar, bars, quantize, fade, stems } = bench.bench
   const live = useLive(bpm)
   const tour = useTour(TOUR_STEPS)
   const [volume, setVolume] = useState(START_VOLUME)
+  const [about, setAbout] = useState(false)
+  const { loading } = bench
+  const empty = stems.length === 0
+
+  const menus: BarMenu[] = [
+    {
+      title: 'File',
+      items: [
+        { id: 'new', label: 'New', disabled: loading },
+        { id: 'open', label: 'Open...', hint: 'Ctrl+O', disabled: loading },
+        { id: 'save', label: 'Save', hint: 'Ctrl+S', disabled: loading || empty },
+        { id: 'export', label: 'Export settings', disabled: loading || empty },
+        { id: 'line', separator: true },
+        { id: 'add', label: 'Add audio files...', disabled: loading },
+        { id: 'demo', label: 'Add demo tones', disabled: loading },
+      ],
+    },
+    {
+      title: 'Music',
+      items: [
+        { id: 'play', label: live.playing ? 'Stop' : 'Play', hint: 'P', disabled: empty },
+        { id: 'reset', label: 'Leave every area' },
+      ],
+    },
+    {
+      title: 'Help',
+      items: [
+        { id: 'tour', label: 'Take the tour' },
+        { id: 'tour-start', label: 'Show the tour at the start', glyph: tour.hidden ? ' ' : '✓' },
+        { id: 'line', separator: true },
+        { id: 'about', label: 'About' },
+      ],
+    },
+  ]
+  const commands: Record<string, () => void> = {
+    new: bench.newProject,
+    open: bench.openProject,
+    save: bench.save,
+    export: bench.exportSettings,
+    add: bench.pickFiles,
+    demo: bench.addDemo,
+    play: live.playing ? bench.stop : bench.play,
+    reset: bench.reset,
+    tour: tour.start,
+    'tour-start': () => tour.setHidden(!tour.hidden),
+    about: () => setAbout(true),
+  }
+  const run = (id: string) => commands[id]?.()
+  useShortcut('Ctrl+O', bench.openProject, { enabled: !loading })
+  // Also when there is nothing to save, or the browser would save the page.
+  useShortcut('Ctrl+S', () => {
+    if (!loading && !empty) bench.save()
+  })
 
   return (
     <Column width="fill" height="fill" align="stretch">
+      <MenuBar menus={menus} onSelect={run} status={`${name || 'No name'}${bench.unsaved ? ' (not saved)' : ''}`} />
       <Panel title="undersong studio">
         <Row gap={2}>
-          <Button shortcut="p" disabled={stems.length === 0} onClick={live.playing ? bench.stop : bench.play}>
+          <Button shortcut="p" disabled={empty} onClick={live.playing ? bench.stop : bench.play}>
             {live.playing ? ' ■ Stop (P) ' : ' ► Play (P) '}
           </Button>
-          <Button disabled={bench.loading} onClick={bench.pickFiles}> Add files... </Button>
-          <Button disabled={bench.loading} onClick={bench.addDemo}> Add demo tones </Button>
-          <Button onClick={tour.start}> Tour </Button>
+          <Label>Project name</Label>
+          <TextField width={24} maxLength={60} value={name} onChange={(next) => bench.change({ name: next })} />
           <Spacer />
           <Label>Volume</Label>
           <Slider
@@ -164,7 +228,7 @@ function Studio() {
       <Panel title="Stems" height="fill" minHeight={6}>
         <Scroll>
           {stems.length === 0 && (
-            <Text>{bench.loading ? 'Loading...' : 'Drop audio files here. They stay in this browser tab.'}</Text>
+            <Text>{bench.loading ? 'Loading...' : 'Drop audio files or a saved project here, or use the File menu. Nothing is uploaded.'}</Text>
           )}
           {stems.map((stem) => (
             <StemRow
@@ -205,6 +269,18 @@ function Studio() {
         <Log log={bench.log} />
       </Panel>
       <Tour tour={tour} />
+      <Dialog
+        open={bench.waiting !== null}
+        title="Unsaved changes"
+        message="This project has changes that are not saved. They will be lost."
+        buttons={REPLACE}
+        onSelect={(id) => (id === 'go' ? bench.replace() : bench.forgetWaiting())}
+        onClose={bench.forgetWaiting}
+      />
+      <Dialog
+        open={about} title="About" message={ABOUT} buttons={CLOSE}
+        onSelect={() => setAbout(false)} onClose={() => setAbout(false)}
+      />
     </Column>
   )
 }

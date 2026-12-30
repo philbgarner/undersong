@@ -31,7 +31,28 @@ const NOTES: Readonly<Record<string, { notes: Note[]; volume: number }>> = {
   },
 }
 
-export function demoTones(sampleRate: number): { name: string; buffer: AudioBuffer }[] {
+/** A WAV file with one channel of 16 bits. */
+function wav(data: Float32Array, sampleRate: number): Blob {
+  const view = new DataView(new ArrayBuffer(44 + data.length * 2))
+  const word = (at: number, text: string) => [...text].forEach((letter, i) => view.setUint8(at + i, letter.charCodeAt(0)))
+  word(0, 'RIFF')
+  view.setUint32(4, 36 + data.length * 2, true)
+  word(8, 'WAVEfmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  word(36, 'data')
+  view.setUint32(40, data.length * 2, true)
+  data.forEach((value, i) => view.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, value)) * 32767), true))
+  return new Blob([view], { type: 'audio/wav' })
+}
+
+/** As files, so that they are saved like any other. */
+export function demoTones(sampleRate: number): { name: string; input: Blob }[] {
   return Object.entries(NOTES).map(([name, { notes, volume }]) => {
     const length = SECONDS * sampleRate
     const data = new Float32Array(length)
@@ -43,8 +64,6 @@ export function demoTones(sampleRate: number): { name: string; buffer: AudioBuff
         data[at] = (data[at] ?? 0) + voice(i / sampleRate, frequency) * volume
       }
     }
-    const buffer = new AudioBuffer({ length, numberOfChannels: 1, sampleRate })
-    buffer.copyToChannel(data, 0)
-    return { name: `demo ${name}`, buffer }
+    return { name: `demo ${name}.wav`, input: wav(data, sampleRate) }
   })
 }

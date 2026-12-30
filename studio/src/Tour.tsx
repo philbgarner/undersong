@@ -8,7 +8,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Add your music',
-    text: 'Drop your audio files on the page, or press "Add files...". Use stems: parts of one piece, such as drums and bass, with the same tempo and start. No files yet? Press "Add demo tones".',
+    text: 'Drop your audio files on the page, or choose File > Add audio files. Use stems: parts of one piece, such as drums and bass, with the same tempo and start. No files yet? Choose File > Add demo tones.',
   },
   {
     title: 'Set the time',
@@ -27,8 +27,8 @@ export const TOUR_STEPS: readonly TourStep[] = [
     text: 'An area can add its stems to the others, or switch to them: then the old loop stops and the new one starts from its beginning. Use that for files that are different parts of a song. Keep the fade short.',
   },
   {
-    title: 'Before you go',
-    text: 'Nothing is saved yet: a reload empties the studio, so keep your files and note your settings. The Tour button at the top opens this again.',
+    title: 'Save it',
+    text: 'File > Save puts your music and settings in one file. Open it with File > Open, or drop it on the page. Export settings leaves the audio out, for a game that has its own. Help > Take the tour opens this again.',
   },
 ]
 

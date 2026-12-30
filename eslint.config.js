@@ -20,5 +20,5 @@ export default defineConfig([
       'no-restricted-imports': ['error', { patterns: [{ regex: '^[^.]', message: 'The library has no dependencies.' }] }],
     },
   },
-  { files: ['src/**/*.test.ts'], rules: { 'no-restricted-imports': 'off' } },
+  { files: ['src/**/*.test.ts'], rules: { 'no-restricted-imports': 'off', '@typescript-eslint/no-explicit-any': 'off' } },
 ])
