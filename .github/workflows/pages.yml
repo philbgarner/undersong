@@ -1,0 +1,56 @@
+# Puts the studio on https://philbgarner.github.io/undersong/ at each push to master. It is built from the repository
+# alone, so music that is only on someone's computer can't get in.
+name: GitHub Pages
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            studio/package-lock.json
+      # The lock file names atomic-tui by an ssh address, for which there is no key here.
+      - run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund --prefix studio
+      - run: npm test
+      - run: npm run build:studio
+      # The font in the site is CC BY-SA: its credit and licence go with it.
+      - run: |
+          mkdir studio/dist/licenses
+          cp LICENSE studio/node_modules/atomic-tui/assets/fonts/LICENSE-IBM-VGA.txt studio/dist/licenses/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: studio/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -87,6 +87,8 @@ engine.setCue(settings.cues[0])
 
 ## Studio
 
+Try it at <https://philbgarner.github.io/undersong/>.
+
 A test bench: drop files in, choose which area each one plays in, and press the area buttons as a game would send events.
 
 ```bash
