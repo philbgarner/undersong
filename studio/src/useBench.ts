@@ -7,6 +7,7 @@ import {
 import { download, pickFiles } from './browserFiles.ts'
 import { audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, projectBench, type Area, type Bench, type BenchStem } from './bench.ts'
 import { demoTones } from './demoTones.ts'
+import { LOG_WARNING } from './palettes.ts'
 
 /** More than this between a file and whole bars is worth a warning. In seconds. */
 const OFF_BY = 0.02
@@ -16,7 +17,7 @@ const engine = createEngine({ volume: START_VOLUME })
 const log = createLog()
 /** The audio files as they came, by the id of their stem, to be saved again. */
 const sources = new Map<string, Blob>()
-const WARNING = { color: '#e8a020' }
+const WARNING = { color: LOG_WARNING }
 
 const inWords = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -42,7 +43,7 @@ export function useBench() {
   const [saved, setSaved] = useState(bench)
   /** What is to replace this project, once the user agrees to lose what is there. */
   const [waiting, setWaiting] = useState<File | 'new' | null>(null)
-  const unsaved = bench !== saved && bench.stems.length > 0
+  const unsaved = bench !== saved && (bench.stems.length > 0 || bench.credits.trim() !== '')
 
   useEffect(() => engine.setCue(benchCue(bench)), [bench])
 

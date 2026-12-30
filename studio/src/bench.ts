@@ -23,6 +23,8 @@ export type Mode = 'layers' | 'loops'
 
 export interface Bench {
   name: string
+  /** Who made the music, in the composer's own words. */
+  credits: string
   mode: Mode
   bpm: number
   beatsPerBar: number
@@ -37,7 +39,7 @@ export interface Bench {
 export const MODE_FADE: Readonly<Record<Mode, number>> = { layers: 0.5, loops: 0.02 }
 
 export const EMPTY_BENCH: Bench = {
-  name: 'My music', mode: 'layers', bpm: 120, beatsPerBar: 4, bars: 4, quantize: 'bar', fade: MODE_FADE.layers, stems: [],
+  name: 'My music', credits: '', mode: 'layers', bpm: 120, beatsPerBar: 4, bars: 4, quantize: 'bar', fade: MODE_FADE.layers, stems: [],
 }
 
 /** The first stem always plays, and every next one gets the next area, until they run out. */
@@ -89,7 +91,8 @@ export function benchProject(bench: Bench): Project {
     files.push(file)
     return { id, file }
   })
-  return { assets, cues: [{ ...benchCue(bench), id: uniqueId(bench.name, []), name: bench.name }] }
+  const cue = { ...benchCue(bench), id: uniqueId(bench.name, []), name: bench.name }
+  return { assets, cues: [cue], ...(bench.credits.trim() ? { credits: bench.credits } : {}) }
 }
 
 /** The bench a project was saved from. `durations` has the length of each asset. Throws when it holds more than a bench can show. */
@@ -106,7 +109,7 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
     id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section),
   }))
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
-  const bench: Bench = { name, mode, bpm, beatsPerBar, bars, quantize, fade, stems }
+  const bench: Bench = { name, credits: project.credits ?? '', mode, bpm, beatsPerBar, bars, quantize, fade, stems }
   // Whatever got lost on the way would be lost for good at the next save.
   const inOrder = (one: Project) => {
     const [only] = parseProject(serializeProject(one)).cues

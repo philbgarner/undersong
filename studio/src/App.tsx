@@ -1,12 +1,14 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { CellPainter, ListItem } from 'atomic-tui'
 import {
-  Button, Column, Dialog, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextField, TuiRoot, useShortcut, useTheme,
+  Button, Column, Dialog, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, type Quantize } from '../../src/index.ts'
 import { AREAS, MODE_FADE, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
+import { ThemesDialog } from './ThemesDialog.tsx'
+import { useColours, type Colours } from './themes.ts'
 import { useTour } from './useTour.ts'
 import { METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
 
@@ -19,6 +21,7 @@ const REPLACE = [
   { id: 'keep', label: 'Keep this one' },
   { id: 'go', label: 'Lose them' },
 ]
+const CREDITS_HINT = 'Music by ...'
 const CLOSE = [{ id: 'close', label: 'Close' }]
 const ABOUT = `undersong studio
 
@@ -35,7 +38,6 @@ const TIMINGS: ListItem[] = [
   { id: 'bar', label: 'next bar' },
   { id: 'loop', label: 'next loop' },
 ]
-const INSIDE = { background: '#ffb000', text: '#0c0c0e', hoverBg: '#ffc850' }
 const percent = (value: number) => `${Math.round(value * 100)}%`
 const seconds = (value: number) => `${value.toFixed(2)} s`
 
@@ -136,13 +138,20 @@ function StemRow({ stem, live, playing, onChange, onRemove }: StemRowProps) {
   )
 }
 
-function Studio() {
+function Studio({ colours }: { colours: Colours }) {
+  const { colors } = useTheme()
+  const insideStyle = useMemo(
+    () => ({ background: colors.accent, text: colors.accentText, hoverBg: colors.accent, pressedBg: colors.accent }),
+    [colors],
+  )
   const bench = useBench()
   const { name, mode, bpm, beatsPerBar, bars, quantize, fade, stems } = bench.bench
   const live = useLive(bpm)
   const tour = useTour(TOUR_STEPS)
   const [volume, setVolume] = useState(START_VOLUME)
   const [about, setAbout] = useState(false)
+  const [themes, setThemes] = useState(false)
+  const [credits, setCredits] = useState(false)
   const { loading } = bench
   const empty = stems.length === 0
 
@@ -167,10 +176,18 @@ function Studio() {
       ],
     },
     {
+      title: 'Settings',
+      items: [
+        { id: 'light', label: 'Light mode', glyph: colours.mode === 'light' ? '✓' : ' ' },
+        { id: 'themes', label: 'Themes...' },
+        { id: 'line', separator: true },
+        { id: 'tour-start', label: 'Show the tour at the start', glyph: tour.hidden ? ' ' : '✓' },
+      ],
+    },
+    {
       title: 'Help',
       items: [
         { id: 'tour', label: 'Take the tour' },
-        { id: 'tour-start', label: 'Show the tour at the start', glyph: tour.hidden ? ' ' : '✓' },
         { id: 'line', separator: true },
         { id: 'about', label: 'About' },
       ],
@@ -186,6 +203,8 @@ function Studio() {
     play: live.playing ? bench.stop : bench.play,
     reset: bench.reset,
     tour: tour.start,
+    light: () => colours.setMode(colours.mode === 'light' ? 'dark' : 'light'),
+    themes: () => setThemes(true),
     'tour-start': () => tour.setHidden(!tour.hidden),
     about: () => setAbout(true),
   }
@@ -206,6 +225,7 @@ function Studio() {
           </Button>
           <Label>Project name</Label>
           <TextField width={24} maxLength={60} value={name} onChange={(next) => bench.change({ name: next })} />
+          <Button onClick={() => setCredits(true)}> Credits... </Button>
           <Spacer />
           <Label>Volume</Label>
           <Slider
@@ -245,7 +265,7 @@ function Studio() {
       <Panel title="Triggers" gap={1}>
         <Row gap={2}>
           {AREAS.map((area) => (
-            <Button key={area} shortcut={area} style={bench.inside.has(area) ? INSIDE : undefined} onClick={() => bench.toggleArea(area)}>
+            <Button key={area} shortcut={area} style={bench.inside.has(area) ? insideStyle : undefined} onClick={() => bench.toggleArea(area)}>
               {bench.inside.has(area) ? ` Leave area ${area} ` : ` Enter area ${area} `}
             </Button>
           ))}
@@ -278,6 +298,17 @@ function Studio() {
         onClose={bench.forgetWaiting}
       />
       <Dialog
+        open={credits} title="Credits" width={66} maxWidth={66} buttons={CLOSE}
+        onSelect={() => setCredits(false)} onClose={() => setCredits(false)}
+      >
+        <Text>Who made the music, how it may be used, and where to find them. It is saved in the project as CREDITS.txt.</Text>
+        <TextArea
+          width="fill" height={12} maxLength={20_000} placeholder={CREDITS_HINT}
+          value={bench.bench.credits} onChange={(next) => bench.change({ credits: next })}
+        />
+      </Dialog>
+      <ThemesDialog open={themes} onClose={() => setThemes(false)} colours={colours} />
+      <Dialog
         open={about} title="About" message={ABOUT} buttons={CLOSE}
         onSelect={() => setAbout(false)} onClose={() => setAbout(false)}
       />
@@ -286,9 +317,13 @@ function Studio() {
 }
 
 export function App() {
+  const colours = useColours()
+  // For what the text grid leaves free at the edges.
+  const page = colours.chosen[colours.mode].palette.surface
+  useEffect(() => document.documentElement.style.setProperty('--page', page), [page])
   return (
-    <TuiRoot minCols={100} minRows={32}>
-      <Studio />
+    <TuiRoot theme={colours.theme} minCols={100} minRows={32}>
+      <Studio colours={colours} />
     </TuiRoot>
   )
 }

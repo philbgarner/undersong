@@ -19,7 +19,7 @@ it('comes back from a saved project as it was', () => {
     id: `s${i}`, name: 'same.ogg', duration: 8 * (i + 1), volume: 0.5, plays,
   }))
   const durations = new Map(stems.map(({ id, duration }) => [id, duration]))
-  const layers: Bench = { ...EMPTY_BENCH, name: 'Crypt', bpm: 90, beatsPerBar: 3, bars: 7, quantize: 'loop', fade: 1.25, stems }
+  const layers: Bench = { ...EMPTY_BENCH, name: 'Crypt', credits: 'By me\n', bpm: 90, beatsPerBar: 3, bars: 7, quantize: 'loop', fade: 1.25, stems }
   for (const bench of [layers, { ...layers, mode: 'loops' as const, fade: 0.02 }]) {
     const back = projectBench(parseProject(serializeProject(benchProject(bench))), durations)
     const sorted = [...back.stems].sort((a, b) => (a.id < b.id ? -1 : 1))

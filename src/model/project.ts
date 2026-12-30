@@ -14,6 +14,8 @@ export interface Asset {
 export interface Project {
   assets: readonly Asset[]
   cues: readonly Cue[]
+  /** Who made the music and how it may be used, as the composer wrote it. A game should show it. */
+  credits?: string
 }
 
 /** A file name that is safe on every system and that none of `taken` has. */
@@ -59,8 +61,8 @@ function insist(problems: string[], what: string) {
 /** The text of `project.json`. Throws on a project that validateProject rejects. */
 export function serializeProject(project: Project): string {
   insist(validateProject(project), "The project can't be saved.")
-  const { assets, cues } = project
-  return `${JSON.stringify({ format: 'undersong', version: PROJECT_VERSION, assets, cues }, null, 2)}\n`
+  const { assets, cues, credits } = project
+  return `${JSON.stringify({ format: 'undersong', version: PROJECT_VERSION, credits, assets, cues }, null, 2)}\n`
 }
 
 // Reading. The text can come from anywhere, so every field is checked, and what isn't known is left out.
@@ -160,6 +162,7 @@ export function parseProject(json: string): Project {
   const project: Project = {
     assets: list(from, 'assets', 'The project', (item, where) => ({ id: text(item, 'id', where), file: text(item, 'file', where) })),
     cues: list(from, 'cues', 'The project', readCue),
+    ...optional(from, 'credits', 'The project', text),
   }
   insist(validateProject(project), "The project can't be used.")
   return project

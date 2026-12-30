@@ -1,25 +1,7 @@
 import { useState } from 'react'
+import { useStored } from './useStored.ts'
 
-const KEY = 'undersong-studio.tour'
-const HIDDEN = 'hidden'
-
-// Storage can be blocked. Then the tour shows every time.
-function readHidden(): boolean {
-  try {
-    return localStorage.getItem(KEY) === HIDDEN
-  } catch {
-    return false
-  }
-}
-
-function writeHidden(hidden: boolean) {
-  try {
-    if (hidden) localStorage.setItem(KEY, HIDDEN)
-    else localStorage.removeItem(KEY)
-  } catch {
-    // Nothing to be done about it.
-  }
-}
+const SHOWING = ['shown', 'hidden'] as const
 
 export interface TourStep {
   title: string
@@ -28,7 +10,8 @@ export interface TourStep {
 
 /** A tour of a few steps that opens by itself until the user ticks "Don't show tour again". */
 export function useTour(steps: readonly TourStep[]) {
-  const [hidden, setHidden] = useState(readHidden)
+  const [showing, setShowing] = useStored('tour', SHOWING, 'shown')
+  const hidden = showing === 'hidden'
   const [open, setOpen] = useState(!hidden)
   const [index, setIndex] = useState(0)
   const last = steps.length - 1
@@ -42,10 +25,7 @@ export function useTour(steps: readonly TourStep[]) {
     isLast: index === last,
     hidden,
     /** Remembered at once, but doesn't close the tour. */
-    setHidden(next: boolean) {
-      setHidden(next)
-      writeHidden(next)
-    },
+    setHidden: (next: boolean) => setShowing(next ? 'hidden' : 'shown'),
     /** Opens it at the first step, also when it is hidden. */
     start() {
       setIndex(0)

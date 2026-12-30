@@ -58,7 +58,8 @@ cue = addState(cue, { id: 'base', name: 'Base', section: 'calm' })
 
 A project is one or more cues and the sounds they use. It can be written in two ways, with the same content:
 
-- **A project file**, `name.undersong.zip`: everything in one file. It is a plain zip with `project.json` and the folder `audio/`.
+- **A project file**, `name.undersong.zip`: everything in one file. It is a plain zip with `project.json`, the folder
+  `audio/`, and `CREDITS.txt` if the composer wrote any credits.
 - **The settings alone**, `name.undersong.json`: only that `project.json`, for a game or editor that keeps the sounds itself.
 
 ```ts
@@ -70,6 +71,9 @@ const settings = parseProject(text)
 for (const { id, file } of settings.assets) await engine.setAudio(id, mySoundNamed(file))
 engine.setCue(settings.cues[0])
 ```
+
+`credits`, when there, is what the composer wants to be said about the music: show it in your game. It is in both files, and an edited
+`CREDITS.txt` counts for more than the copy in `project.json`.
 
 `assets` gives each sound an `id`, which stems use, and its `file` name. Reading checks everything, and throws with what is wrong.
 

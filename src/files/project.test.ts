@@ -56,6 +56,20 @@ describe('the project file', () => {
     await expect(unpackProject(new Blob(['no zip at all, but long enough']))).rejects.toThrow(/not a zip/)
     await expect(unpackProject(await writeZip(new Map([['a', new Blob(['a'])]])))).rejects.toThrow(/project\.json/)
   })
+  it('has the credits as a text file, which counts when it was edited', async () => {
+    const credits = 'Music by Someone ♪\nCC BY 4.0'
+    const file = await packProject({ ...project, credits }, audio)
+    const files = await readZip(file)
+    expect(new TextDecoder().decode(await files.get('CREDITS.txt')!())).toBe(credits)
+    expect((await unpackProject(file)).project.credits).toBe(credits)
+    expect(parseProject(serializeProject({ ...project, credits })).credits).toBe(credits)
+
+    const edited = new Map<string, Blob>()
+    for (const [name, read] of files) edited.set(name, new Blob([await read()]))
+    edited.set('CREDITS.txt', new Blob(['By hand\r\nin Notepad']))
+    expect((await unpackProject(await writeZip(edited))).project.credits).toBe('By hand\nin Notepad')
+    expect((await readZip(await packProject({ ...project, credits: ' \n' }, audio))).has('CREDITS.txt')).toBe(false)
+  })
   it('reads compressed files too', async () => {
     const content = new Blob(['again and again and again and again'])
     const packed = await new Response(content.stream().pipeThrough(new CompressionStream('deflate-raw'))).blob()

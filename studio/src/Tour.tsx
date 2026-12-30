@@ -28,7 +28,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Save it',
-    text: 'File > Save puts your music and settings in one file. Open it with File > Open, or drop it on the page. Export settings leaves the audio out, for a game that has its own. Help > Take the tour opens this again.',
+    text: 'File > Save puts your music and settings in one file. Open it with File > Open, or drop it on the page. Export settings leaves the audio out, for a game that has its own. Credits... is for who made the music. Help > Take the tour opens this again.',
   },
 ]
 
