@@ -1,10 +1,10 @@
 import { useCallback, useState } from 'react'
 import type { CellPainter, ListItem } from 'atomic-tui'
 import {
-  Button, Column, Draw, Dropdown, Label, Log, Panel, Row, Scroll, Slider, Spacer, Text, TextField, TuiRoot, useTheme,
+  Button, Column, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextField, TuiRoot, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, type Quantize } from '../../src/index.ts'
-import { AREAS, type BenchStem, type Plays } from './bench.ts'
+import { AREAS, MODE_FADE, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
 import { useTour } from './useTour.ts'
 import { METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
@@ -13,6 +13,10 @@ const PLAYS: ListItem[] = [
   { id: 'always', label: 'always' },
   ...AREAS.map((area) => ({ id: area, label: `in area ${area}` })),
   { id: 'never', label: 'never' },
+]
+const MODES: ListItem[] = [
+  { id: 'layers', label: 'adds a layer' },
+  { id: 'loops', label: 'switches the loop' },
 ]
 const TIMINGS: ListItem[] = [
   { id: 'now', label: 'at once' },
@@ -30,11 +34,12 @@ interface NumberFieldProps {
   min: number
   max: number
   whole?: boolean
+  disabled?: boolean
   onChange(value: number): void
 }
 
 /** A field that passes on only numbers that fit, and shows what was typed until then. */
-function NumberField({ label, value, min, max, whole = false, onChange }: NumberFieldProps) {
+function NumberField({ label, value, min, max, whole = false, disabled = false, onChange }: NumberFieldProps) {
   const [text, setText] = useState(String(value))
   const [shown, setShown] = useState(value)
   if (shown !== value) {
@@ -51,7 +56,7 @@ function NumberField({ label, value, min, max, whole = false, onChange }: Number
   return (
     <Row gap={1}>
       <Label>{label}</Label>
-      <TextField width={6} maxLength={6} value={text} onChange={edit} onSubmit={() => setText(String(value))} />
+      <TextField disabled={disabled} width={6} maxLength={6} value={text} onChange={edit} onSubmit={() => setText(String(value))} />
     </Row>
   )
 }
@@ -113,7 +118,7 @@ function StemRow({ stem, live, playing, onChange, onRemove }: StemRowProps) {
       <Label width={20}>{stem.name}</Label>
       <Dropdown width={13} items={PLAYS} value={stem.plays} onChange={(plays) => onChange({ plays: plays as Plays })} />
       <Slider width={24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(volume) => onChange({ volume })} />
-      <Meter level={live?.level ?? 0} />
+      <Meter level={playing ? (live?.level ?? 0) : 0} />
       <Label width={18}>{status(live, playing)}</Label>
       <Button onClick={onRemove}> x </Button>
     </Row>
@@ -122,7 +127,7 @@ function StemRow({ stem, live, playing, onChange, onRemove }: StemRowProps) {
 
 function Studio() {
   const bench = useBench()
-  const { bpm, beatsPerBar, bars, quantize, fade, stems } = bench.bench
+  const { mode, bpm, beatsPerBar, bars, quantize, fade, stems } = bench.bench
   const live = useLive(bpm)
   const tour = useTour(TOUR_STEPS)
   const [volume, setVolume] = useState(START_VOLUME)
@@ -152,9 +157,9 @@ function Studio() {
         <Row gap={3}>
           <NumberField label="BPM" value={bpm} min={BPM_MIN} max={BPM_MAX} onChange={(next) => bench.change({ bpm: next })} />
           <NumberField label="Beats per bar" value={beatsPerBar} min={1} max={16} whole onChange={(next) => bench.change({ beatsPerBar: next })} />
-          <NumberField label="Loop length in bars" value={bars} min={1} max={999} whole onChange={(next) => bench.change({ bars: next })} />
+          <NumberField label="Loop length in bars" value={bars} min={1} max={999} whole disabled={mode === 'loops'} onChange={(next) => bench.change({ bars: next })} />
         </Row>
-        <Beats live={live} beatsPerBar={beatsPerBar} bars={bars} />
+        <Beats live={live} beatsPerBar={beatsPerBar} bars={live.playing ? live.bars : bars} />
       </Panel>
       <Panel title="Stems" height="fill" minHeight={6}>
         <Scroll>
@@ -183,10 +188,17 @@ function Studio() {
           <Button onClick={bench.reset}> Reset </Button>
         </Row>
         <Row gap={2}>
+          <Label>An area</Label>
+          <RadioGroup
+            direction="row" items={MODES} value={mode}
+            onChange={(id) => bench.change({ mode: id as Mode, fade: MODE_FADE[id as Mode] })}
+          />
+        </Row>
+        <Row gap={2}>
           <Label>Change on the</Label>
           <Dropdown width={13} items={TIMINGS} value={quantize} onChange={(id) => bench.change({ quantize: id as Quantize })} />
           <Label>Fade</Label>
-          <Slider width={30} min={0} max={4} step={0.05} value={fade} format={seconds} onChange={(next) => bench.change({ fade: next })} />
+          <Slider width={30} min={0} max={4} step={0.01} value={fade} format={seconds} onChange={(next) => bench.change({ fade: next })} />
         </Row>
       </Panel>
       <Panel title="What happened" height={9}>

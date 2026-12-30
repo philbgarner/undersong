@@ -56,8 +56,18 @@ export function activeStates(cue: Cue, direction: Direction): MixState[] {
   return [...new Set(found.filter((state) => state !== undefined))]
 }
 
-/** The volume every stem should have. Each one is decided by the first active state that mentions it, else it is silent. */
+/** The section that should play: that of the first active state that names one. */
+export function resolveSection(cue: Cue, direction: Direction): string | null {
+  return activeStates(cue, direction).find((state) => state.section !== undefined)?.section ?? null
+}
+
+/**
+ * The volume every stem should have. Each one is decided by the first active state that mentions it. Without one it is
+ * silent, unless it belongs to a section: then it is heard whenever that plays.
+ */
 export function resolveMix(cue: Cue, direction: Direction): Map<string, number> {
   const states = activeStates(cue, direction)
-  return new Map(cue.stems.map(({ id }) => [id, states.find((state) => Object.hasOwn(state.mix, id))?.mix[id] ?? 0]))
+  return new Map(cue.stems.map(({ id, section }) => [
+    id, states.find((state) => Object.hasOwn(state.mix, id))?.mix[id] ?? (section === undefined ? 0 : 1),
+  ]))
 }

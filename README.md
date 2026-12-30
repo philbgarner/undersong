@@ -38,6 +38,22 @@ engine.send('leave', 'crypt')               // and goes again
 
 Events count while the music is stopped too, so it starts in the right state. `reset()` forgets them.
 
+## Sections
+
+Layers play side by side. A **section** takes the place of another one, and starts from its beginning when it does.
+
+```ts
+cue = addSection(cue, { id: 'calm', name: 'Calm', bars: 16 })
+cue = addStem(cue, { name: 'Calm', assetId: 'calm', section: 'calm' })
+cue = addState(cue, { id: 'base', name: 'Base', section: 'calm' })
+```
+
+- The first active state that names a section decides. A stem of a section is heard while that plays, unless a state gives it another volume.
+- Stems without a section play on through every switch.
+- `quantize: 'loop'` waits for the end of the loop that plays, `'bar'` only for the bar. With `'now'` and `'beat'` the new section comes in
+  mid-bar, as far into its first bar as the music is, so the beat goes on.
+- `fade` is a crossfade here. Keep it short, about 0.02: the first beat of the new section is under it.
+
 ## Audio
 
 - Stems are looped over whole bars, so their length should be a whole number of bars. A few milliseconds more or less are put right.

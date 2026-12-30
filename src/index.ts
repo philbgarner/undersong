@@ -1,12 +1,13 @@
 export * from './model/types.ts'
 export * from './model/ops.ts'
 export { BPM_MAX, BPM_MIN, validateCue } from './model/validate.ts'
-export { barSeconds, beatSeconds, fitLength, nextBoundary, positionAt, type Fit, type Position } from './engine/clock.ts'
+export { barSeconds, barStart, beatSeconds, fitLength, nextBoundary, positionAt, type Fit, type Position } from './engine/clock.ts'
 export type { Pending } from './engine/lane.ts'
 export {
   createEngine,
   type AudioInfo,
   type AudioInput,
+  type Changes,
   type Engine,
   type EngineOptions,
   type EngineSnapshot,

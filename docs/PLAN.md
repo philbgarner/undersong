@@ -3,7 +3,7 @@
 `undersong` becomes a dependency of ac-dc-edit, which will have its own UI to manage the music. The studio is where it is tried out first.
 
 1. **Layers** (done): one cue, stems that fade in and out on the beat, bar or loop, and the studio.
-2. **Sections:** switch between whole loops at the end of a bar or loop, with a short crossfade.
+2. **Sections** (done): switch between whole loops on the beat, bar or loop, with a short crossfade. Layers and sections can be combined.
 3. **Rules and saving:** a rule editor in the studio, and a versioned JSON format. The format has to settle before step 4.
 4. **ac-dc-edit:** a music panel there, and the runtime sending its events here. An area trigger there reports `leave` only when a link listens
    to it, so either the runtime changes or levels use a Broadcast for each.

@@ -17,16 +17,28 @@ export interface Stem {
   assetId: string
   /** Its volume whenever it is heard, on top of what the state asks for. 1 is as recorded. */
   volume: number
+  /** The section it belongs to. Left out: it plays on through every section. */
+  section?: string
+}
+
+/** A part of the music that takes the place of another, and starts from its beginning when it does. */
+export interface Section {
+  id: string
+  name: string
+  /** The length of its loop, for changes on "loop". */
+  bars: number
 }
 
 /**
  * What should be heard, as a volume per stem id. A stem that is left out is decided by what is active below this state,
- * so a state can set the whole mix or only add one stem to it.
+ * so a state can set the whole mix or only add one stem to it. The same goes for the section.
  */
 export interface MixState {
   id: string
   name: string
   mix: Readonly<Record<string, number>>
+  /** The section to play. */
+  section?: string
 }
 
 /**
@@ -44,7 +56,7 @@ export interface Rule {
   /** The id of a state. */
   state: string
   quantize: Quantize
-  /** In seconds. */
+  /** In seconds. Between sections it is a crossfade: keep it short there, or the first beat is lost in it. */
   fade: number
   /** Of the held states, the highest decides. Equal ones: the latest. Default 0. */
   priority?: number
@@ -54,9 +66,10 @@ export interface Rule {
 export interface Cue extends Grid {
   id: string
   name: string
-  /** The length of its loop, for changes on "loop". A stem may be shorter, and then repeats. */
+  /** The length of its loop, for changes on "loop" while no section plays. A stem may be shorter, and then repeats. */
   bars: number
   stems: readonly Stem[]
+  sections?: readonly Section[]
   states: readonly MixState[]
   /** The state to start in. Without one, nothing is heard until an event asks for it. */
   initial?: string

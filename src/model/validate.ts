@@ -27,10 +27,20 @@ export function validateCue(cue: Cue): string[] {
   check(isCount(cue.bars), 'The length in bars must be a whole number from 1')
   const stems = unique('stem', cue.stems)
   const states = unique('state', cue.states)
+  const sections = unique('section', cue.sections ?? [])
   unique('rule', cue.rules)
 
-  for (const stem of cue.stems) check(isVolume(stem.volume), `The volume of stem "${stem.name}" must be 0 or more`)
+  const inSection = (what: string, section: string | undefined) =>
+    check(section === undefined || sections.has(section), `${what} uses the section "${section}", which doesn't exist`)
+  for (const section of cue.sections ?? []) {
+    check(isCount(section.bars), `The length of section "${section.name}" must be a whole number of bars from 1`)
+  }
+  for (const stem of cue.stems) {
+    check(isVolume(stem.volume), `The volume of stem "${stem.name}" must be 0 or more`)
+    inSection(`Stem "${stem.name}"`, stem.section)
+  }
   for (const state of cue.states) {
+    inSection(`State "${state.name}"`, state.section)
     for (const [stem, volume] of Object.entries(state.mix)) {
       check(stems.has(stem), `State "${state.name}" uses the stem "${stem}", which doesn't exist`)
       check(isVolume(volume), `The volume of "${stem}" in state "${state.name}" must be 0 or more`)

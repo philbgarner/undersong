@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { addRule, addState, addStem, createCue, updateStem } from '../model/ops.ts'
+import { addRule, addSection, addState, addStem, createCue, removeSection, updateStem } from '../model/ops.ts'
 import type { Cue } from '../model/types.ts'
 import { FakeContext } from '../testing/fakeContext.ts'
 import { createEngine, type Engine } from './engine.ts'
@@ -73,7 +73,7 @@ describe('events', () => {
   it('changes a stem on the next bar', () => {
     engine.start()
     at(3)
-    expect(engine.send('enter', '1')).toEqual([{ stem: 'bass', to: 1, at: 4.1 }])
+    expect(engine.send('enter', '1')).toEqual({ stems: [{ stem: 'bass', to: 1, at: 4.1 }], section: null })
     at(4)
     expect(stem('bass')).toMatchObject({ value: 0, target: 1, pending: { at: 4.1 } })
     at(4.35)
@@ -110,7 +110,7 @@ describe('events', () => {
     engine.start()
     at(3)
     engine.send('enter', '1')
-    expect(engine.send('boom').map((change) => change.stem)).toEqual(['drums'])
+    expect(engine.send('boom').stems.map((change) => change.stem)).toEqual(['drums'])
     engine.setCue(updateStem(cue, 'bass', { volume: 0.7 }))
     expect(stem('bass').pending?.at).toBeCloseTo(4.1)
   })
@@ -130,10 +130,88 @@ describe('events', () => {
   })
 
   it('unknown events do nothing', () => {
-    expect(engine.send('sneeze')).toEqual([])
+    expect(engine.send('sneeze')).toEqual({ stems: [], section: null })
   })
 })
 
 it('refuses a cue that makes no sense', () => {
   expect(() => engine.setCue({ ...areas(), bpm: 0 })).toThrow(/BPM/)
+})
+
+describe('sections', () => {
+  /** Section a is 4 bars (8 s), b is 2 bars. The drums belong to neither. */
+  function sections(quantize: 'now' | 'bar' | 'loop'): Cue {
+    let cue = addStem(createCue(), { name: 'drums', assetId: 'drums.ogg' })
+    cue = addSection(addSection(cue, { name: 'a', bars: 4 }), { name: 'b', bars: 2 })
+    cue = addStem(cue, { name: 'bass', assetId: 'bass.ogg', section: 'a' })
+    cue = addStem(cue, { name: 'flute', assetId: 'flute.ogg', section: 'b' })
+    cue = { ...addState(cue, { name: 'base', mix: { drums: 1 }, section: 'a' }), initial: 'base' }
+    cue = addState(cue, { name: 'cave', section: 'b' })
+    return addRule(cue, { on: 'enter', off: 'leave', state: 'cave', quantize, fade: 0.02 })
+  }
+  const play = (quantize: 'now' | 'bar' | 'loop') => {
+    engine.setCue(sections(quantize))
+    engine.start()
+  }
+
+  it('starts with the first section only', () => {
+    engine.setCue(sections('bar'))
+    expect([stem('bass').value, stem('flute').value]).toEqual([1, 0])
+    engine.start()
+    expect(context.sources).toHaveLength(2)
+    expect([stem('drums').value, stem('bass').value, stem('flute').value]).toEqual([1, 1, 0])
+  })
+
+  it('switches on the bar, to the beginning of the other one', () => {
+    play('bar')
+    at(3)
+    expect(engine.send('enter')).toEqual({ stems: [], section: { to: 'b', at: 4.1 } })
+    expect(context.sources[2]!.started).toEqual({ when: 4.1, offset: 0 })
+    expect(engine.snapshot()).toMatchObject({ section: 'a', nextSection: { to: 'b', at: 4.1 } })
+    expect(stem('bass')).toMatchObject({ value: 1, target: 0, pending: { at: 4.1 } })
+    at(4.11)
+    expect([stem('bass').value, stem('flute').value].map((value) => value.toFixed(2))).toEqual(['0.50', '0.50'])
+    at(4.7)
+    expect(engine.snapshot()).toMatchObject({ section: 'b', nextSection: null, position: { bar: 0, beat: 1 } })
+    expect([stem('drums').value, stem('bass').value, stem('flute').value]).toEqual([1, 0, 1])
+    expect(context.sources[1]!.stopped).not.toBeNull()
+  })
+
+  it('waits for the end of the loop of the section that plays', () => {
+    play('loop')
+    at(3)
+    expect(engine.send('enter').section?.at).toBeCloseTo(8.1)
+    at(9)
+    expect(engine.send('leave').section?.at).toBeCloseTo(12.1)
+  })
+
+  it('going back before the switch cancels it', () => {
+    play('bar')
+    at(3)
+    engine.send('enter')
+    at(3.5)
+    expect(engine.send('leave').section?.to).toBe('a')
+    expect(context.sources[2]!.stopped).not.toBeNull()
+    at(6)
+    expect(engine.snapshot()).toMatchObject({ section: 'a', nextSection: null })
+    expect(stem('bass')).toMatchObject({ value: 1, pending: null })
+  })
+
+  it('a switch at once keeps the beat', () => {
+    play('now')
+    at(4.8)
+    engine.send('enter')
+    // 0.7 s into the bar that began at 4.1, so 0.7 s into the section, plus the time it takes to start.
+    const { when, offset } = context.sources[2]!.started!
+    expect(when - offset).toBeCloseTo(4.1)
+  })
+
+  it('survives losing the section that plays', () => {
+    play('bar')
+    at(3)
+    engine.setCue(removeSection(sections('bar'), 'a'))
+    at(4)
+    expect(engine.snapshot()).toMatchObject({ section: null, nextSection: null })
+    expect(stem('drums').value).toBe(1)
+  })
 })

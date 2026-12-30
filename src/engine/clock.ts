@@ -19,6 +19,12 @@ export function nextBoundary(grid: Grid & { bars: number }, start: number, from:
   return start + Math.max(0, Math.ceil((from - start) / unit - EPSILON)) * unit
 }
 
+/** The start of the bar that `time` is in. */
+export function barStart(grid: Grid, start: number, time: number): number {
+  const bar = barSeconds(grid)
+  return start + Math.max(0, Math.floor((time - start) / bar + EPSILON)) * bar
+}
+
 export interface Position {
   /** Bars since the start of the loop, from 0. */
   bar: number

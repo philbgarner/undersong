@@ -1,4 +1,4 @@
-import type { Cue, MixState, Rule, Stem } from './types.ts'
+import type { Cue, MixState, Rule, Section, Stem } from './types.ts'
 
 // Editing a cue. Every function returns a new cue and leaves the old one alone.
 
@@ -22,9 +22,10 @@ export function createCue(init: Partial<Cue> = {}): Cue {
   return { id: 'cue', name: 'Cue', bpm: 120, beatsPerBar: 4, bars: 4, stems: [], states: [], rules: [], ...init }
 }
 
-export function addStem(cue: Cue, stem: { name: string; assetId: string; id?: string; volume?: number }): Cue {
+export function addStem(cue: Cue, stem: { name: string; assetId: string; id?: string; volume?: number; section?: string }): Cue {
   const id = stem.id ?? uniqueId(stem.name, ids(cue.stems))
-  return { ...cue, stems: [...cue.stems, { id, name: stem.name, assetId: stem.assetId, volume: stem.volume ?? 1 }] }
+  const { name, assetId, volume = 1, section } = stem
+  return { ...cue, stems: [...cue.stems, { id, name, assetId, volume, ...(section === undefined ? {} : { section }) }] }
 }
 
 export function updateStem(cue: Cue, id: string, change: Partial<Omit<Stem, 'id'>>): Cue {
@@ -40,9 +41,33 @@ export function removeStem(cue: Cue, id: string): Cue {
   }
 }
 
-export function addState(cue: Cue, state: { name: string; id?: string; mix?: MixState['mix'] }): Cue {
+export function addSection(cue: Cue, section: { name: string; bars: number; id?: string }): Cue {
+  const sections = cue.sections ?? []
+  const id = section.id ?? uniqueId(section.name, ids(sections))
+  return { ...cue, sections: [...sections, { id, name: section.name, bars: section.bars }] }
+}
+
+export function updateSection(cue: Cue, id: string, change: Partial<Omit<Section, 'id'>>): Cue {
+  return { ...cue, sections: patch(cue.sections ?? [], id, change) }
+}
+
+/** Also removes its stems, and takes it out of every state. */
+export function removeSection(cue: Cue, id: string): Cue {
+  const rest = cue.stems.filter((stem) => stem.section === id).reduce((left, stem) => removeStem(left, stem.id), cue)
+  return {
+    ...rest,
+    sections: (cue.sections ?? []).filter((section) => section.id !== id),
+    states: rest.states.map((state) => {
+      const { section, ...others } = state
+      return section === id ? others : state
+    }),
+  }
+}
+
+export function addState(cue: Cue, state: { name: string; id?: string; mix?: MixState['mix']; section?: string }): Cue {
   const id = state.id ?? uniqueId(state.name, ids(cue.states))
-  return { ...cue, states: [...cue.states, { id, name: state.name, mix: state.mix ?? {} }] }
+  const { name, mix = {}, section } = state
+  return { ...cue, states: [...cue.states, { id, name, mix, ...(section === undefined ? {} : { section }) }] }
 }
 
 /** Sets a stem's volume in a state. `undefined` leaves the stem to what is below the state. */

@@ -37,7 +37,7 @@ export class FakeSource {
   start(when: number, offset: number) {
     this.started = { when, offset }
   }
-  stop(when: number) {
+  stop(when = 0) {
     this.stopped = when
   }
 }

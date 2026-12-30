@@ -1,5 +1,5 @@
 // Renders the engine to samples in a real browser and measures them. Run by scripts/audio-check.mjs.
-import { addRule, addState, addStem, createCue, createEngine, type Cue, type Engine } from '../src/index.ts'
+import { addRule, addSection, addState, addStem, createCue, createEngine, type Cue, type Engine } from '../src/index.ts'
 
 interface Result {
   name: string
@@ -88,6 +88,16 @@ function biggestStep(sound: Float32Array) {
   return step
 }
 
+/** Section a of 4 bars, b of 2 bars while in the area, and a stem that belongs to neither. */
+function twoSections(quantize: 'bar' | 'loop'): Cue {
+  let cue = addSection(addSection(createCue(), { name: 'a', bars: 4 }), { name: 'b', bars: 2 })
+  cue = addStem(addStem(cue, { name: 'a', assetId: 'a', section: 'a' }), { name: 'b', assetId: 'b', section: 'b' })
+  cue = addStem(cue, { name: 'both', assetId: 'both' })
+  cue = { ...addState(cue, { name: 'base', section: 'a', mix: { both: 1 } }), initial: 'base' }
+  cue = addState(cue, { name: 'in', section: 'b' })
+  return addRule(cue, { on: 'enter', off: 'leave', state: 'in', quantize, fade: 0.02 })
+}
+
 const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
   async 'loops of 1, 8 and 32 bars stay together for 5 minutes'() {
     const audio = { a: clicks(2, 120, 0), b: clicks(16, 120, 100), c: clicks(64, 120, 200) }
@@ -128,6 +138,29 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const sound = await render(together(['a']), { a: constant(8) }, 2, [[1, (engine) => engine.stop()]])
     const step = biggestStep(sound.subarray(RATE * 0.5))
     return { ok: step < 0.01 && value(sound, 1.1) === 0, detail: `biggest step ${step.toExponential(1)}` }
+  },
+  async 'another section starts from its beginning at the end of the loop'() {
+    const rising = buffer(4, (data) => data.forEach((_, i) => (data[i] = i / data.length)))
+    const sound = await render(twoSections('loop'), { a: constant(8), b: rising }, 14, [[3, enter]])
+    const got = [8.05, 8.6, 10.1, 12.6].map((time) => value(sound, time))
+    const ok = got.every((one, i) => Math.abs(one - [1, 0.125, 0.5, 0.125][i]!) < 0.001)
+    return { ok, detail: `before, after 0.5 s, after 2 s, next round: ${got.map((one) => one.toFixed(3)).join(', ')}` }
+  },
+  async 'the crossfade between the same sound is not heard'() {
+    const sound = await render(twoSections('bar'), { a: constant(8), b: constant(4) }, 12, [[1, enter], [5, leave]])
+    const inside = sound.subarray(RATE * 0.2)
+    const [low, high] = [inside.reduce((a, b) => Math.min(a, b)), inside.reduce((a, b) => Math.max(a, b))]
+    return { ok: low > 0.999 && high < 1.001, detail: `from ${low.toFixed(4)} to ${high.toFixed(4)}` }
+  },
+  async 'beats stay in place through 40 switches, and so does what plays on'() {
+    const audio = { a: clicks(8, 120, 0), b: clicks(4, 120, 0), both: clicks(8, 120, 100) }
+    const moments = Array.from({ length: 40 }, (_, i): Moment => [3 + i * 4.7, i % 2 ? leave : enter])
+    return aligned(worst(await render(twoSections('bar'), audio, 200, moments), 120, [0, 100]), 0.01)
+  },
+  async 'a cancelled switch is not heard'() {
+    const sound = await render(twoSections('bar'), { a: constant(8), b: clicks(4, 120, 9) }, 8, [[2.5, enter], [3.3, leave]])
+    const off = sound.subarray(RATE * 0.2).reduce((max, one) => Math.max(max, Math.abs(one - 1)), 0)
+    return { ok: off < 1e-6, detail: `off by ${off}` }
   },
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, type Direction } from './director.ts'
-import { addRule, addState, addStem, createCue, removeState, removeStem, setStateVolume, uniqueId, updateRule, updateStem } from './ops.ts'
+import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, resolveSection, type Direction } from './director.ts'
+import { addRule, addSection, addState, addStem, createCue, removeSection, removeState, removeStem, setStateVolume, uniqueId, updateRule, updateStem } from './ops.ts'
 import { validateCue } from './validate.ts'
 
 let cue = createCue()
@@ -65,4 +65,18 @@ describe('editing', () => {
 it('names what is wrong', () => {
   const bad = { ...cue, bpm: NaN, bars: 1.5, initial: 'gone', rules: [{ ...cue.rules[0]!, off: 'enter', fade: -1 }] }
   expect(validateCue(bad)).toHaveLength(5)
+})
+
+it('sections: the first active state that names one decides, and its stems are heard unless a state says otherwise', () => {
+  let with2 = addSection(addSection(cue, { name: 'x', bars: 4 }), { name: 'y', bars: 4 })
+  with2 = addStem(with2, { name: 'c', assetId: 'c', section: 'y' })
+  with2 = addState(with2, { name: 'day', section: 'y' })
+  with2 = addRule(with2, { on: 'day', state: 'day' })
+  expect(validateCue(with2)).toEqual([])
+  const day = direct(with2, NO_DIRECTION, 'day').direction
+  expect([resolveSection(with2, NO_DIRECTION), resolveSection(with2, day)]).toEqual([null, 'y'])
+  expect(resolveMix(with2, day).get('c')).toBe(1)
+  const without = removeSection(with2, 'y')
+  expect(validateCue(without)).toEqual([])
+  expect(without.stems.map(({ id }) => id)).toEqual(['a', 'b'])
 })

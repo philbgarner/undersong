@@ -1,8 +1,8 @@
-import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, type Direction } from '../model/director.ts'
+import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, resolveSection, type Direction } from '../model/director.ts'
 import type { Cue, Rule, Stem } from '../model/types.ts'
 import { validateCue } from '../model/validate.ts'
-import { fitLength, nextBoundary, positionAt, type Position } from './clock.ts'
-import { automation, laneTarget, laneValue, retarget, settle, steadyLane, type Lane, type Pending } from './lane.ts'
+import { barStart, fitLength, nextBoundary, positionAt, type Position } from './clock.ts'
+import { automation, laneDone, laneTarget, laneValue, retarget, settle, steadyLane, type Lane, type Pending } from './lane.ts'
 
 /** From start() to the first sound, so that every stem is ready by then. */
 const START_DELAY = 0.1
@@ -41,8 +41,15 @@ export interface StemChange {
   at: number
 }
 
+/** What an event leads to. */
+export interface Changes {
+  stems: StemChange[]
+  /** Another section, or null when it stays the same. `to` is null when no section is to play. */
+  section: { to: string | null; at: number } | null
+}
+
 export interface StemSnapshot {
-  /** The volume the states give it now, before the stem's own volume. */
+  /** The volume the states and the fades between sections give it now, before the stem's own volume. */
   value: number
   /** Where that is going. */
   target: number
@@ -56,8 +63,14 @@ export interface EngineSnapshot {
   playing: boolean
   /** The context's time now. */
   time: number
-  /** Null when not playing. */
+  /** In the loop of the section, or of the cue when no section plays. Null when not playing. */
   position: Position | null
+  /** The length of that loop, also when not playing. */
+  bars: number
+  /** The id of the section that plays, or null. */
+  section: string | null
+  /** A section change that has not begun yet. */
+  nextSection: { to: string | null; at: number } | null
   stems: ReadonlyMap<string, StemSnapshot>
   /** The ids of the active states, the deciding one first. */
   states: readonly string[]
@@ -75,7 +88,7 @@ export interface Engine {
   /** What the events led to is kept, also of events sent while stopped. reset() forgets it. */
   stop(): void
   /** Something happened in the game, such as send('enter', 'crypt'). Returns the changes it leads to. */
-  send(event: string, id?: string): StemChange[]
+  send(event: string, id?: string): Changes
   /** Back to the first state, at once. */
   reset(): void
   setVolume(volume: number): void
@@ -94,6 +107,30 @@ interface Voice {
   trim: GainNode
 }
 
+/** Stems that started together: those of one section, or those that belong to none. */
+interface Part {
+  section: string | null
+  /** The time its loops count from. Always the start of a bar, so that every part shares its beats. */
+  origin: number
+  /** When it starts to sound. */
+  begin: number
+  gain: GainNode
+  lane: Lane
+  voices: Map<string, Voice>
+}
+
+/** What is going on while the music plays. */
+interface Playback {
+  start: number
+  /** The stems without a section. */
+  base: Part
+  current: Part | null
+  /** The section change that waits. Its part is scheduled already. */
+  change: { to: string | null; part: Part | null; at: number } | null
+  /** Sections that are fading out. */
+  ending: Part[]
+}
+
 export function createEngine(options: EngineOptions = {}): Engine {
   const context = options.context ?? new AudioContext()
   const master = context.createGain()
@@ -103,12 +140,11 @@ export function createEngine(options: EngineOptions = {}): Engine {
   const audio = new Map<string, AudioBuffer>()
   /** Counts up per asset, so that slow loading can't overwrite what came later. */
   const versions = new Map<string, number>()
-  const voices = new Map<string, Voice>()
   const lanes = new Map<string, Lane>()
   const listeners = new Set<() => void>()
   let cue: Cue | null = null
   let direction: Direction = NO_DIRECTION
-  let startTime: number | null = null
+  let playback: Playback | null = null
   let disposed = false
 
   const now = () => context.currentTime
@@ -122,15 +158,18 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return version
   }
 
-  function applyLane(id: string, time: number) {
-    const lane = lanes.get(id)
-    const gain = voices.get(id)?.fader.gain
-    if (!lane || !gain) return
+  function applyLane({ gain }: GainNode, lane: Lane, time: number) {
     gain.cancelScheduledValues(time)
     for (const step of automation(lane, time)) {
       if (step.kind === 'set') gain.setValueAtTime(step.value, step.time)
       else gain.linearRampToValueAtTime(step.value, step.time)
     }
+  }
+
+  function allParts(): Part[] {
+    if (!playback) return []
+    const { base, current, change, ending } = playback
+    return [base, current, change?.part, ...ending].filter((part) => part !== null && part !== undefined)
   }
 
   /** A buffer that is at least as long as its loop: a loop end past the end of the audio would be ignored, and the stem would drift. */
@@ -144,7 +183,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return padded
   }
 
-  function startVoice(playing: Cue, stem: Stem, begin: number) {
+  function startVoice(playing: Cue, stem: Stem, part: Part) {
     const buffer = audio.get(stem.assetId)
     if (!buffer) return
     const { seconds } = fitLength(playing, buffer.duration)
@@ -155,25 +194,34 @@ export function createEngine(options: EngineOptions = {}): Engine {
     source.loop = true
     source.loopStart = 0
     source.loopEnd = seconds
-    source.connect(fader).connect(trim).connect(master)
+    source.connect(fader).connect(trim).connect(part.gain)
 
-    // Together at the start. One that comes later begins as far into its loop as if it had been there all along.
+    // Together with its part. One that comes later begins as far into its loop as if it had been there all along.
     const time = now()
-    const at = Math.max(begin, toFrame(time + LEAD))
-    source.start(at, at === begin ? 0 : toFrame((at - begin) % seconds))
-    voices.set(stem.id, { assetId: stem.assetId, source, fader, trim })
-    if (at === begin) trim.gain.value = stem.volume
+    const at = Math.max(part.begin, toFrame(time + LEAD))
+    source.start(at, Math.max(0, toFrame((at - part.origin) % seconds)))
+    part.voices.set(stem.id, { assetId: stem.assetId, source, fader, trim })
+    if (at === part.begin) trim.gain.value = stem.volume
     else {
       trim.gain.setValueAtTime(0, time)
       trim.gain.setTargetAtTime(stem.volume, at, SMOOTHING)
     }
-    applyLane(stem.id, time)
+    applyLane(fader, lanes.get(stem.id) ?? steadyLane(0), time)
   }
 
-  function stopVoice(id: string) {
-    const voice = voices.get(id)
+  function openPart(playing: Cue, section: string | null, origin: number, at: number, lane: Lane): Part {
+    const gain = context.createGain()
+    gain.connect(master)
+    const part: Part = { section, origin, begin: toFrame(at), gain, lane, voices: new Map() }
+    applyLane(gain, lane, now())
+    for (const stem of playing.stems) if ((stem.section ?? null) === section) startVoice(playing, stem, part)
+    return part
+  }
+
+  function stopVoice(part: Part, id: string) {
+    const voice = part.voices.get(id)
     if (!voice) return
-    voices.delete(id)
+    part.voices.delete(id)
     // A short fade first, as this can be in the middle of a sound.
     const time = now()
     const { gain } = voice.trim
@@ -183,21 +231,73 @@ export function createEngine(options: EngineOptions = {}): Engine {
     voice.source.stop(time + SMOOTHING * 7)
   }
 
-  function stopVoices() {
-    for (const id of [...voices.keys()]) stopVoice(id)
+  /** Ends a part that can't be heard, because it has faded out or never began. */
+  function dropPart(part: Part) {
+    part.gain.disconnect()
+    for (const { source } of part.voices.values()) source.stop()
   }
 
-  /** Makes the voices those of the cue. */
-  function syncVoices() {
-    if (!cue || startTime === null) return
-    const stems = new Map(cue.stems.map((stem) => [stem.id, stem]))
-    for (const [id, voice] of voices) {
-      if (stems.get(id)?.assetId !== voice.assetId || !audio.has(voice.assetId)) stopVoice(id)
+  function stopParts() {
+    for (const part of allParts()) for (const id of [...part.voices.keys()]) stopVoice(part, id)
+  }
+
+  /** Makes the section change the current one once its time has come, and clears away what has faded out. */
+  function tidy(time: number) {
+    if (!playback) return
+    const { change, current } = playback
+    if (change && change.at <= time) {
+      if (current) playback.ending.push(current)
+      playback.current = change.part
+      playback.change = null
     }
-    for (const stem of cue.stems) {
-      const voice = voices.get(stem.id)
-      if (!voice) startVoice(cue, stem, startTime)
-      else voice.trim.gain.setTargetAtTime(stem.volume, now(), SMOOTHING)
+    const isOver = (part: Part) => laneDone(settle(part.lane, time), time)
+    playback.ending.filter(isOver).forEach(dropPart)
+    playback.ending = playback.ending.filter((part) => !isOver(part))
+  }
+
+  function fadePart(part: Part, to: number, time: number, at: number, fade: number) {
+    part.lane = retarget(part.lane, to, time, at, fade)
+    applyLane(part.gain, part.lane, time)
+  }
+
+  /** Goes to another section at the time `at`, instead of any change still waiting. */
+  function switchSection(playing: Cue, active: Playback, to: string | null, time: number, at: number, fade: number) {
+    const { current } = active
+    if (active.change?.part) dropPart(active.change.part)
+    active.change = null
+    if (to === (current?.section ?? null)) {
+      // It was about to leave. Now it stays.
+      if (current) fadePart(current, 1, time, time, fade)
+      return
+    }
+    if (current) fadePart(current, 0, time, at, fade)
+    const lane = retarget(steadyLane(0), 1, time, at, fade)
+    active.change = { to, at, part: to === null ? null : openPart(playing, to, barStart(playing, active.start, at), at, lane) }
+    tidy(time)
+  }
+
+  /** Ends the voices that an edit has left without a place. */
+  function endStrayVoices() {
+    const stems = new Map(cue?.stems.map((stem) => [stem.id, stem]))
+    for (const part of allParts()) {
+      for (const [id, voice] of part.voices) {
+        const stem = stems.get(id)
+        const fits = stem && stem.assetId === voice.assetId && (stem.section ?? null) === part.section
+        if (!fits || !audio.has(voice.assetId)) stopVoice(part, id)
+      }
+    }
+  }
+
+  /** Starts the voices that are missing, and gives all of them their stem's volume. */
+  function syncVoices() {
+    if (!cue) return
+    for (const part of allParts()) {
+      for (const stem of cue.stems) {
+        if ((stem.section ?? null) !== part.section) continue
+        const voice = part.voices.get(stem.id)
+        if (!voice) startVoice(cue, stem, part)
+        else voice.trim.gain.setTargetAtTime(stem.volume, now(), SMOOTHING)
+      }
     }
   }
 
@@ -208,32 +308,77 @@ export function createEngine(options: EngineOptions = {}): Engine {
   }
 
   /**
-   * Sends every stem to the volume the states now ask for. One that is on its way there already is left alone, unless
-   * `mayHurry` lets it get there sooner.
+   * Sends the section and every stem to what the states now ask for. What is on its way there already is left alone,
+   * unless `mayHurry` lets it get there sooner. Both functions get a stem, or null for the section.
    */
-  function follow(timing: (stem: string) => { at: number; fade: number }, mayHurry: (stem: string) => boolean = () => false): StemChange[] {
-    if (!cue) return []
-    const changes: StemChange[] = []
+  function follow(
+    timing: (stem: string | null) => { at: number; fade: number },
+    mayHurry: (stem: string | null) => boolean = () => false,
+  ): Changes {
+    const changes: Changes = { stems: [], section: null }
+    if (!cue) return changes
     const time = now()
     for (const [id, to] of resolveMix(cue, direction)) {
       const before = settle(lanes.get(id) ?? steadyLane(0), time)
       if (laneTarget(before) === to && !(before.pending && mayHurry(id))) continue
       const { at, fade } = timing(id)
-      const after = startTime === null ? steadyLane(to) : retarget(before, to, time, at, Math.max(MIN_FADE, fade))
+      const after = playback ? retarget(before, to, time, at, Math.max(MIN_FADE, fade)) : steadyLane(to)
       lanes.set(id, after)
       if (laneTarget(before) === to && after.pending?.at === before.pending?.at) continue
-      applyLane(id, time)
+      for (const part of allParts()) {
+        const voice = part.voices.get(id)
+        if (voice) applyLane(voice.fader, after, time)
+      }
       // A cancelled change takes effect at once.
-      changes.push({ stem: id, to, at: after.pending?.at ?? time })
+      changes.stems.push({ stem: id, to, at: after.pending?.at ?? time })
     }
+    if (!playback) return changes
+
+    const to = resolveSection(cue, direction)
+    const { change, current } = playback
+    const heading = change ? change.to : (current?.section ?? null)
+    if (to === heading && !(change && mayHurry(null))) return changes
+    const { at, fade } = timing(null)
+    if (to === heading && change && at >= change.at) return changes
+    const stays = to === (current?.section ?? null)
+    switchSection(cue, playback, to, time, at, Math.max(MIN_FADE, fade))
+    changes.section = { to, at: stays ? time : at }
     return changes
   }
 
   function begin() {
     if (!cue) return
-    startTime = toFrame(now() + START_DELAY)
+    const start = toFrame(now() + START_DELAY)
     resetLanes()
-    for (const stem of cue.stems) startVoice(cue, stem, startTime)
+    const section = resolveSection(cue, direction)
+    const open = (id: string | null) => openPart(cue as Cue, id, start, start, steadyLane(1))
+    playback = { start, base: open(null), current: section === null ? null : open(section), change: null, ending: [] }
+  }
+
+  /** The loop that plays now. */
+  function currentLoop(playing: Cue, active: Playback) {
+    const section = playing.sections?.find(({ id }) => id === active.current?.section)
+    const { bpm, beatsPerBar } = playing
+    return { grid: { bpm, beatsPerBar, bars: section?.bars ?? playing.bars }, origin: active.current?.origin ?? active.start }
+  }
+
+  function stemSnapshot(stem: Stem, time: number): StemSnapshot {
+    const lane = settle(lanes.get(stem.id) ?? steadyLane(0), time)
+    const own = { value: laneValue(lane, time), target: laneTarget(lane), pending: lane.pending, loaded: audio.has(stem.assetId) }
+    const { section } = stem
+    if (section === undefined) return own
+    if (!playback) return cue && resolveSection(cue, direction) === section ? own : { ...own, value: 0, target: 0 }
+    const { current, change } = playback
+    const heard = allParts().filter((part) => part.section === section).map((part) => laneValue(part.lane, time))
+    const isNow = current?.section === section
+    const target = (change ? change.to === section : isNow) ? own.target : 0
+    const moves = change && (change.to === section) !== isNow
+    return {
+      ...own,
+      value: own.value * Math.min(1, heard.reduce((sum, value) => sum + value, 0)),
+      target,
+      pending: moves ? { to: target, at: change.at, duration: 0 } : isNow ? own.pending : null,
+    }
   }
 
   function heardTime(): number {
@@ -262,7 +407,9 @@ export function createEngine(options: EngineOptions = {}): Engine {
       const version = bumpVersion(assetId)
       const buffer = await decode(input)
       if (!disposed && versions.get(assetId) === version) {
-        for (const [id, voice] of voices) if (voice.assetId === assetId) stopVoice(id)
+        for (const part of allParts()) {
+          for (const [id, voice] of part.voices) if (voice.assetId === assetId) stopVoice(part, id)
+        }
         audio.set(assetId, buffer)
         syncVoices()
         notify()
@@ -273,7 +420,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
     removeAudio(assetId) {
       bumpVersion(assetId)
       if (!audio.delete(assetId)) return
-      syncVoices()
+      endStrayVoices()
       notify()
     },
 
@@ -285,11 +432,13 @@ export function createEngine(options: EngineOptions = {}): Engine {
       direction = before?.id === next.id ? pruneDirection(next, direction) : NO_DIRECTION
       for (const id of [...lanes.keys()]) if (!next.stems.some((stem) => stem.id === id)) lanes.delete(id)
       const sameTime = before?.id === next.id && before.bpm === next.bpm && before.beatsPerBar === next.beatsPerBar
-      if (startTime !== null && !sameTime) {
-        stopVoices()
+      tidy(now())
+      if (playback && !sameTime) {
+        stopParts()
         begin()
       } else {
         const time = now()
+        endStrayVoices()
         follow(() => ({ at: time, fade: EDIT_FADE }))
         syncVoices()
       }
@@ -299,7 +448,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
     start() {
       if (disposed) throw new Error('The engine is disposed')
       if (!cue) throw new Error('Set a cue first')
-      if (startTime !== null) return
+      if (playback) return
       // Not for an offline context, which its owner starts. Until it resumes its time stands still, so everything can be scheduled already.
       if ('close' in context && context.state === 'suspended') void (context as AudioContext).resume()
       begin()
@@ -307,29 +456,34 @@ export function createEngine(options: EngineOptions = {}): Engine {
     },
 
     stop() {
-      if (startTime === null) return
-      stopVoices()
-      startTime = null
+      if (!playback) return
+      stopParts()
+      playback = null
       resetLanes()
       notify()
     },
 
     send(event, id) {
-      if (!cue) return []
+      const nothing: Changes = { stems: [], section: null }
+      if (!cue) return nothing
       const playing = cue
+      const time = now()
+      tidy(time)
       const result = direct(playing, direction, event, id)
       direction = result.direction
-      if (result.rules.length === 0) return []
+      if (result.rules.length === 0) return nothing
       const rules = [...result.rules].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
       const first = rules[0] as Rule
-      const mentions = (rule: Rule, stem: string) =>
-        Object.hasOwn(playing.states.find((state) => state.id === rule.state)?.mix ?? {}, stem)
-      const time = now()
+      const mentions = (rule: Rule, stem: string | null) => {
+        const state = playing.states.find(({ id }) => id === rule.state)
+        return stem === null ? state?.section !== undefined : Object.hasOwn(state?.mix ?? {}, stem)
+      }
       const changes = follow(
         (stem) => {
           const rule = rules.find((one) => mentions(one, stem)) ?? first
-          const at = rule.quantize === 'now' ? time : nextBoundary(playing, startTime ?? time, time + LEAD, rule.quantize)
-          return { at, fade: rule.fade }
+          if (rule.quantize === 'now' || !playback) return { at: time, fade: rule.fade }
+          const { grid, origin } = currentLoop(playing, playback)
+          return { at: nextBoundary(grid, origin, time + LEAD, rule.quantize), fade: rule.fade }
         },
         (stem) => rules.some((rule) => mentions(rule, stem)),
       )
@@ -340,6 +494,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
     reset() {
       direction = NO_DIRECTION
       const time = now()
+      tidy(time)
       follow(() => ({ at: time, fade: EDIT_FADE }))
       notify()
     },
@@ -350,16 +505,18 @@ export function createEngine(options: EngineOptions = {}): Engine {
 
     snapshot() {
       const time = now()
+      tidy(time)
       const stems = new Map<string, StemSnapshot>()
-      for (const stem of cue?.stems ?? []) {
-        const lane = settle(lanes.get(stem.id) ?? steadyLane(0), time)
-        const { pending } = lane
-        stems.set(stem.id, { value: laneValue(lane, time), target: laneTarget(lane), pending, loaded: audio.has(stem.assetId) })
-      }
+      for (const stem of cue?.stems ?? []) stems.set(stem.id, stemSnapshot(stem, time))
+      const loop = cue && playback ? currentLoop(cue, playback) : null
+      const change = playback?.change
       return {
-        playing: startTime !== null,
+        playing: playback !== null,
         time,
-        position: cue && startTime !== null ? positionAt(cue, startTime, heardTime()) : null,
+        position: loop && positionAt(loop.grid, loop.origin, heardTime()),
+        bars: loop?.grid.bars ?? cue?.bars ?? 1,
+        section: playback?.current?.section ?? null,
+        nextSection: change ? { to: change.to, at: change.at } : null,
         stems,
         states: cue ? activeStates(cue, direction).map((state) => state.id) : [],
       }
@@ -373,8 +530,8 @@ export function createEngine(options: EngineOptions = {}): Engine {
     dispose() {
       if (disposed) return
       disposed = true
-      stopVoices()
-      startTime = null
+      stopParts()
+      playback = null
       listeners.clear()
       audio.clear()
       if (options.context) master.disconnect()

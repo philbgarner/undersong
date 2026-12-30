@@ -23,6 +23,10 @@ export const TOUR_STEPS: readonly TourStep[] = [
     text: 'Press Play (P), then "Enter area 1" (1). Its stem comes in on the next bar. Press it again to leave. "Change on the" and "Fade" set when and how fast stems change.',
   },
   {
+    title: 'Layers or loops',
+    text: 'An area can add its stems to the others, or switch to them: then the old loop stops and the new one starts from its beginning. Use that for files that are different parts of a song. Keep the fade short.',
+  },
+  {
     title: 'Before you go',
     text: 'Nothing is saved yet: a reload empties the studio, so keep your files and note your settings. The Tour button at the top opens this again.',
   },

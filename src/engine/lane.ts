@@ -10,6 +10,7 @@ interface Ramp {
 
 export interface Pending {
   to: number
+  /** When it begins. */
   at: number
   duration: number
 }
@@ -43,6 +44,9 @@ export function settle(lane: Lane, now: number): Lane {
 }
 
 export const laneValue = (lane: Lane, time: number) => rampValue(settle(lane, time).ramp, time)
+
+/** Whether nothing changes any more after `time`. */
+export const laneDone = ({ ramp, pending }: Lane, time: number) => !pending && time >= ramp.start + ramp.duration
 
 /** Where it is going in the end. */
 export const laneTarget = (lane: Lane) => (lane.pending ?? lane.ramp).to

@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { createLog } from 'atomic-tui'
-import { beatSeconds, createEngine, fitLength, uniqueId, type AudioInput, type StemChange } from '../../src/index.ts'
+import { beatSeconds, createEngine, fitLength, uniqueId, type AudioInput, type Changes } from '../../src/index.ts'
 import { audioFiles, benchCue, defaultPlays, EMPTY_BENCH, type Area, type Bench, type BenchStem } from './bench.ts'
 import { demoTones } from './demoTones.ts'
 
@@ -14,15 +14,18 @@ const WARNING = { color: '#e8a020' }
 
 const inWords = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-function describe(changes: readonly StemChange[], nameOf: (id: string) => string): string {
-  if (changes.length === 0) return 'nothing changes'
+function describe({ stems, section }: Changes, { stems: all }: Bench): string {
   const now = engine.context.currentTime
-  return changes
-    .map(({ stem, to, at }) => {
-      const wait = at - now
-      return `${nameOf(stem)} to ${Math.round(to * 100)}% ${wait > 0.005 ? `in ${wait.toFixed(1)} s` : 'now'}`
-    })
-    .join(', ')
+  const when = (at: number) => (at - now > 0.005 ? `in ${(at - now).toFixed(1)} s` : 'now')
+  const parts = stems.map(({ stem, to, at }) => {
+    const name = all.find(({ id }) => id === stem)?.name ?? stem
+    return `${name} to ${Math.round(to * 100)}% ${when(at)}`
+  })
+  if (section) {
+    const names = all.filter(({ plays }) => section.to === (plays === 'always' ? plays : `area-${plays}`)).map(({ name }) => name)
+    parts.push(names.length > 0 ? `${names.join(' + ')} ${when(section.at)}` : `silence ${when(section.at)}`)
+  }
+  return parts.join(', ') || 'nothing changes'
 }
 
 export function useBench() {
@@ -69,7 +72,7 @@ export function useBench() {
       bars: good.length === 0 ? old.bars : Math.max(old.stems.length === 0 ? 1 : old.bars, ...good.map((one) => one.bars)),
       stems: [
         ...old.stems,
-        ...good.map(({ id, name }, i) => ({ id, name, volume: 1, plays: defaultPlays(old.stems.length + i) })),
+        ...good.map(({ id, name, duration }, i) => ({ id, name, duration, volume: 1, plays: defaultPlays(old.stems.length + i) })),
       ],
     }))
     setLoading(false)
@@ -131,7 +134,7 @@ export function useBench() {
     toggleArea(area: Area) {
       const event = inside.has(area) ? 'leave' : 'enter'
       const changes = engine.send(event, area)
-      log.add(`${event} area ${area}: ${describe(changes, (id) => bench.stems.find((stem) => stem.id === id)?.name ?? id)}`)
+      log.add(`${event} area ${area}: ${describe(changes, bench)}`)
       const next = new Set(inside)
       if (!next.delete(area)) next.add(area)
       setInside(next)
@@ -156,18 +159,21 @@ export interface Live {
   playing: boolean
   bar: number
   beat: number
+  /** The length of the loop that plays. */
+  bars: number
   stems: Readonly<Record<string, LiveStem>>
 }
 
 export const METER_STEPS = 20
 
 function readLive(bpm: number): Live {
-  const { playing, position, stems, time } = engine.snapshot()
+  const { playing, position, stems, time, bars } = engine.snapshot()
   const beat = beatSeconds({ bpm, beatsPerBar: 1 })
   return {
     playing,
     bar: position?.bar ?? 0,
     beat: position?.beat ?? 0,
+    bars,
     stems: Object.fromEntries(
       [...stems].map(([id, { value, target, pending }]) => [
         id,
