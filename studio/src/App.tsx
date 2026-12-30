@@ -41,6 +41,8 @@ Beats per bar: how many beats until it feels like starting over. Nearly always 4
 Loop length in bars: how long the music goes on before it repeats. Often 4, 8 or 16.
 
 Files from one song usually share all of these. If you don't know the BPM, Find BPM suggests some from how long they are.`
+/** The preset whose shape and effects a sound of one's own gets at first. */
+const OWN_BASE = 'pluck'
 /** The most tempos to choose from. */
 const GUESSES = 5
 const MODES: ListItem[] = [
@@ -227,6 +229,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const [timing, setTiming] = useState(false)
   const [finding, setFinding] = useState(false)
   const [picking, setPicking] = useState(false)
+  /** The new loop is to begin with a sound of the user's own. */
+  const [withTone, setWithTone] = useState(false)
   const [effects, setEffects] = useState<string | null>(null)
   const { loading, edited } = bench
   const empty = stems.length === 0
@@ -339,7 +343,10 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           onChange={(part) => bench.changeStem(stem.id, part)}
           loading={loading}
           onRemove={() => bench.removeStem(stem.id)}
-          onEdit={() => bench.edit(stem.id)}
+          onEdit={() => {
+            setWithTone(false)
+            bench.edit(stem.id)
+          }}
           onEffects={() => setEffects(stem.id)}
           onSave={() => bench.saveLoop(stem.id)}
         />
@@ -433,7 +440,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onPlay={live.playing ? bench.stop : bench.play}
       onSave={() => bench.saveLoop(edited.id)}
       onDone={() => bench.edit(null)}
-      onTry={bench.tryNote}
+      onTry={bench.tryNotes}
+      sounds={stems.filter(({ id }) => id !== edited.id)} onLoad={bench.loadSource} startWithTone={withTone}
     />
   )
 
@@ -488,12 +496,23 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
             key={preset.id}
             onClick={() => {
               setPicking(false)
+              setWithTone(false)
               bench.newLoop(preset)
             }}
           >
             {preset.name}
           </Button>
         ))}
+        <Button
+          onClick={() => {
+            const base = PRESETS.find(({ id }) => id === OWN_BASE)
+            setPicking(false)
+            setWithTone(true)
+            if (base) bench.newLoop(base)
+          }}
+        >
+          From a sound of your own...
+        </Button>
       </Dialog>
       <EffectsDialog
         bench={bench.bench} stem={stems.find((stem) => stem.id === effects)}

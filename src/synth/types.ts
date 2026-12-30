@@ -1,10 +1,23 @@
-export type Wave = 'sine' | 'triangle' | 'square' | 'saw'
+/** 'own' is the instrument's `tone`. */
+export type Wave = 'sine' | 'triangle' | 'square' | 'saw' | 'own'
 
-export const WAVES: readonly Wave[] = ['sine', 'triangle', 'square', 'saw']
+export const WAVES: readonly Wave[] = ['sine', 'triangle', 'square', 'saw', 'own']
+
+/** A wave cut out of a sound. cutTone makes one. */
+export interface Tone {
+  /** Where it came from. */
+  name: string
+  /** How many periods of a pitch are in it. */
+  cycles: number
+  /** TONE_SIZE numbers of 16 bits, lowest byte first, as base64. */
+  data: string
+}
 
 /** How a note sounds. Times are in seconds. INSTRUMENT_RANGES says what each number may be. */
 export interface Instrument {
   wave: Wave
+  /** Kept with another wave too, to go back to. */
+  tone?: Tone
   /** How loud a second wave is next to the first. */
   second: number
   /** How far the second one is above the first, in semitones. */
@@ -59,6 +72,33 @@ export interface Note {
   pitch: number
   /** From 0 to 1. */
   volume: number
+  /** It belongs to one of the pattern's chords. */
+  chord?: boolean
+}
+
+export type ChordKind = 'triad' | 'seventh' | 'sus2' | 'sus4' | 'fifth'
+
+export interface Chord {
+  /** The step of the scale it is built on, from 0 to 6. */
+  degree: number
+  kind: ChordKind
+}
+
+/** In steps, like a note. */
+export interface PlacedChord extends Chord {
+  step: number
+  length: number
+}
+
+/** All notes at once, once per beat, or one after the other. */
+export type ChordStyle = 'held' | 'beats' | 'up' | 'up-down'
+
+export interface Chords {
+  style: ChordStyle
+  /** Their lowest notes are around this pitch. */
+  center: number
+  /** In order, and never two at once. */
+  placed: readonly PlacedChord[]
 }
 
 /** Notes that make a loop. It has either one instrument or a kit of drums. The tempo is the cue's. */
@@ -75,5 +115,7 @@ export interface Pattern {
   /** How much echo and reverb is in the loop itself, from 0 to 1. */
   echo: number
   reverb: number
+  /** What the notes marked as `chord` were made from. */
+  chords?: Chords
   notes: readonly Note[]
 }

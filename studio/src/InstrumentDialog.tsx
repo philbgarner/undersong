@@ -9,6 +9,7 @@ const WAVE_ITEMS: ListItem[] = [
   { id: 'square', label: 'square: hollow' },
   { id: 'saw', label: 'saw: rich' },
 ]
+const ALL_WAVES: ListItem[] = [...WAVE_ITEMS, { id: 'own', label: 'your own sound' }]
 const CLOSE = [{ id: 'close', label: 'Close' }]
 
 interface InstrumentDialogProps {
@@ -28,7 +29,7 @@ export function InstrumentDialog({ open, name, instrument, onChange, onClose }: 
         <Column width="fill">
           <Row gap={1}>
             <Label width={18}>Wave</Label>
-            <Dropdown width={22} items={WAVE_ITEMS} value={instrument.wave} onChange={(id) => onChange({ wave: id as Wave }, 'wave')} />
+            <Dropdown width={22} items={instrument.tone ? ALL_WAVES : WAVE_ITEMS} value={instrument.wave} onChange={(id) => onChange({ wave: id as Wave }, 'wave')} />
           </Row>
           {SETTINGS.map((setting) => (
             <Row key={setting.key} gap={1}>

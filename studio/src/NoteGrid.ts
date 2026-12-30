@@ -2,6 +2,7 @@
 import { defineControl, type CellPainter, type Color, type ControlView } from 'atomic-tui'
 import { controlComponent } from 'atomic-tui/react'
 import type { Note } from '../../src/synth/index.ts'
+import { SOFT } from './sound.ts'
 
 export interface GridRow {
   pitch: number
@@ -46,11 +47,18 @@ interface NoteGridState {
   /** The cell the keyboard is on, counted from the top left. */
   col: number
   row: number
+  /** The row the mouse is on, or null. */
+  over: number | null
 }
 interface NoteGridStyle {
   text: Color
   root: Color
   empty: Color
+  /** Behind every other bar. */
+  stripe: Color
+  /** Behind the row the mouse is on. */
+  over: Color
+  overText: Color
   beat: Color
   bar: Color
   note: Color
@@ -70,19 +78,28 @@ function spotAt({ props }: View, x: number, y: number, shift: boolean): GridSpot
   return row ? { step: Math.max(from, Math.min(to - 1, step)), pitch: row.pitch, shift } : null
 }
 
+/** Marks the row the mouse is on. */
+function setOver(c: View, over: number | null) {
+  if (over !== c.state.over) c.setState({ over })
+}
+
 const cursorSpot = (c: View, shift = false) => spotAt(c, GRID_LABEL + c.state.col * c.props.cell, c.state.row, shift)
 
 function paint(c: View, painter: CellPainter) {
   const { rows, notes, from, to, cell, stepsPerBeat, stepsPerBar, playing, isDrums } = c.props
   const { style } = c
   rows.forEach(({ pitch, label, isRoot }, y) => {
-    painter.text(0, y, label.slice(0, GRID_LABEL - 1), { fg: isRoot ? style.root : style.text })
+    const isOver = y === c.state.over
+    if (isOver) painter.fill(0, y, GRID_LABEL, 1, ' ', { bg: style.over })
+    painter.text(0, y, label.slice(0, GRID_LABEL - 1), { fg: isRoot ? style.root : isOver ? style.overText : style.text, ...(isOver ? { bg: style.over } : {}) })
     for (let step = from; step < to; step++) {
       const x = GRID_LABEL + (step - from) * cell
       const glyph = step % stepsPerBar === 0 ? '│' : step % stepsPerBeat === 0 ? '┊' : '·'
       const fg = step % stepsPerBar === 0 ? style.bar : step % stepsPerBeat === 0 ? style.beat : style.empty
-      painter.put(x, y, glyph, step === playing ? { fg, bg: style.playing } : { fg })
-      if (cell > 1) painter.fill(x + 1, y, cell - 1, 1, ' ', step === playing ? { bg: style.playing } : {})
+      const isStriped = Math.floor(step / stepsPerBar) % 2 === 1
+      const behind = step === playing ? { bg: style.playing } : isOver ? { bg: style.over } : isStriped ? { bg: style.stripe } : {}
+      painter.put(x, y, glyph, { fg, ...behind })
+      if (cell > 1) painter.fill(x + 1, y, cell - 1, 1, ' ', behind)
     }
     for (const note of notes) {
       if (note.pitch !== pitch) continue
@@ -90,7 +107,7 @@ function paint(c: View, painter: CellPainter) {
       const first = Math.max(from, note.step)
       const last = Math.min(to, end)
       if (first >= last) continue
-      const fg = note.volume < 1 ? style.soft : style.note
+      const fg = note.volume <= SOFT ? style.soft : style.note
       // A gap at the end, so that two notes in a row can be told apart.
       const gap = cell > 1 && end <= to ? 1 : 0
       painter.fill(GRID_LABEL + (first - from) * cell, y, (last - first) * cell - gap, 1, '█', { fg })
@@ -105,9 +122,9 @@ function paint(c: View, painter: CellPainter) {
 
 const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   name: 'noteGrid',
-  init: () => ({ col: 0, row: 0 }),
+  init: () => ({ col: 0, row: 0, over: null }),
   style: ({ colors }) => ({
-    text: colors.text, root: colors.accent, empty: colors.pressed, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim,
+    text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim,
     playing: colors.pressed, cursor: colors.accent,
   }),
   measure: ({ props }) => ({ cols: GRID_LABEL + (props.to - props.from) * props.cell, rows: props.rows.length }),
@@ -115,6 +132,11 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   paint,
 
   onPointer(c, event) {
+    // A finger leaves no mark behind, and a drum that is dragged stays on its own row.
+    const isGone = event.type === 'leave' || event.type === 'cancel' || (event.type === 'up' && event.kind === 'touch')
+    const y = c.pressed ? Math.max(0, Math.min(c.props.rows.length - 1, event.y)) : event.y
+    if (isGone) setOver(c, null)
+    else if (!(event.type === 'move' && c.pressed && c.props.isDrums)) setOver(c, y >= 0 && y < c.props.rows.length ? y : null)
     if (event.type === 'down') {
       const outside = event.x < GRID_LABEL || event.x >= GRID_LABEL + (c.props.to - c.props.from) * c.props.cell || event.y >= c.props.rows.length
       const spot = spotAt(c, event.x, event.y, event.shift || event.button === 2)

@@ -76,6 +76,8 @@ const sound = renderPattern(pattern, { bpm: 120, beatsPerBar: 4 }, OPUS_RATE) //
 const file = await encodeLoop(sound)                                        // an ogg file
 ```
 
+- `setChord` and `fillChords` write chords in the key of the pattern as ordinary notes. Each one is turned so that its voices move little.
+- `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.
 - What rings on past the end is at the start of the loop, so it repeats without a seam. The ogg file keeps that.
 - `encodeLoop` uses the browser's own Opus encoder. Where `canEncodeOgg()` says no, there is `wavFile`.
 - In a project, an asset can have the `pattern` it was made from, so that it can be edited again. A game doesn't need to look at it.

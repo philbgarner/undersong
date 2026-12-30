@@ -3,6 +3,7 @@ import { DEFAULT_ECHO, DEFAULT_REVERB, echo, reverb, type Stereo } from '../effe
 import { barSeconds, beatSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
 import { patternSeconds, patternSteps, validatePattern } from './pattern.ts'
+import { readTable, toneTable } from './tone.ts'
 import type { Instrument, Pattern, Wave } from './types.ts'
 
 /** Slow changes are worked out once per so many samples. */
@@ -35,8 +36,10 @@ function smoothStep(phase: number, by: number): number {
 const fraction = (value: number) => value - Math.floor(value)
 
 /** One sample. The phase is from 0 to 1, and moves on by `by` per sample. Every wave begins near 0 or where it jumps. */
-function sample(wave: Wave, phase: number, by: number): number {
+function sample(wave: Wave, phase: number, by: number, table: Float32Array | null): number {
   switch (wave) {
+    case 'own':
+      return table ? readTable(table, phase) : 0
     case 'sine':
       return Math.sin(2 * Math.PI * phase)
     case 'triangle':
@@ -67,6 +70,12 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
   const right = new Float32Array(length)
   const hiss = noiseSource(pitch + 1)
   const base = pitchFrequency(pitch)
+  const { tone } = instrument
+  const own = wave === 'own' && tone ? tone : null
+  // The second wave can be higher, so what is too high for that one is left out of both.
+  const table = own && toneTable(own, base * (second > 0 ? Math.max(1, 2 ** (instrument.interval / 12)) : 1), sampleRate)
+  /** A tone of several periods goes through them in one round. */
+  const part = own ? 1 / own.cycles : 1
   const apart = second > 0 ? 2 ** (instrument.detune / 2400) : 1
   const ratios = [1 / apart, apart * 2 ** (instrument.interval / 12)] as const
   const loudness = instrument.volume / Math.sqrt(1 + second * second)
@@ -97,15 +106,15 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
       g = Math.tan((Math.PI * Math.min(open, sampleRate * 0.45)) / sampleRate)
     }
     const by = Math.min(0.45, (base * bent) / sampleRate)
-    const byFirst = by * ratios[0]
-    const byOther = Math.min(0.45, by * ratios[1])
+    const byFirst = by * ratios[0] * part
+    const byOther = Math.min(0.45, by * ratios[1]) * part
     const metallic = metal > 0 ? metal * METAL_DEPTH * Math.exp((-FALL * time) / decay / 0.6) * Math.sin(2 * Math.PI * overtone) : 0
-    const a = sample(wave, metal > 0 ? fraction(first + metallic) : first, byFirst) * (1 - noise)
-    const b = second > 0 ? sample(wave, other, byOther) * second * (1 - noise) : 0
+    const a = sample(wave, metal > 0 ? fraction(first + metallic * part) : first, byFirst, table) * (1 - noise)
+    const b = second > 0 ? sample(wave, other, byOther, table) * second * (1 - noise) : 0
     const c = noise > 0 ? hiss() * noise : 0
     first = fraction(first + byFirst)
     other = fraction(other + byOther)
-    overtone = fraction(overtone + byFirst * METAL_RATIO)
+    overtone = fraction(overtone + by * ratios[0] * METAL_RATIO)
 
     const over = time - held
     const envelope = over <= 0 ? level(time) : atRelease * (1 - over / release) ** 2

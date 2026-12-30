@@ -5,7 +5,7 @@ export interface Range {
   max: number
 }
 
-export const INSTRUMENT_RANGES: Readonly<Record<Exclude<keyof Instrument, 'wave'>, Range>> = {
+export const INSTRUMENT_RANGES: Readonly<Record<Exclude<keyof Instrument, 'wave' | 'tone'>, Range>> = {
   second: { min: 0, max: 1 },
   interval: { min: -24, max: 24 },
   detune: { min: 0, max: 50 },

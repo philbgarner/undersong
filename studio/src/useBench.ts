@@ -11,6 +11,7 @@ import {
   type BenchStem,
 } from './bench.ts'
 import { demoLoops } from './demoLoops.ts'
+import type { Source } from './ToneDialog.tsx'
 import { createLoops } from './loops.ts'
 import { LOG_WARNING } from './palettes.ts'
 
@@ -35,19 +36,49 @@ const inWords = (error: unknown) => (error instanceof Error ? error.message : St
 
 const loops = createLoops(engine, sources, (id, error) => log.add(`The loop "${id}" can't be made: ${inWords(error)}`, WARNING))
 
-/** Plays one note, to hear what it is. */
-function tryNote(instrument: Instrument, pitch: number, seconds: number) {
+/** Ends the notes that are tried out now. */
+let hush = () => {}
+/** At least this much of a note is heard after it has faded in, however short it is. */
+const TRY_SECONDS = 0.25
+
+/** Plays some notes at once, to hear what they are, instead of those before. */
+function tryNotes(instrument: Instrument, pitches: readonly number[], seconds: number) {
   const context = engine.context as AudioContext
   void context.resume()
-  const sound = renderNote(instrument, pitch, seconds, context.sampleRate)
+  hush()
+  const held = Math.max(seconds, instrument.attack + TRY_SECONDS)
+  const sounds = pitches.map((pitch) => renderNote(instrument, pitch, held, context.sampleRate))
+  const frames = sounds[0]?.[0].length
+  if (!frames) return
+  const buffer = context.createBuffer(2, frames, context.sampleRate)
+  for (const sound of sounds) {
+    sound.forEach((side, channel) => {
+      const data = buffer.getChannelData(channel)
+      side.forEach((value, i) => (data[i] = (data[i] ?? 0) + value))
+    })
+  }
   const source = context.createBufferSource()
-  source.buffer = context.createBuffer(2, sound[0].length, context.sampleRate)
-  sound.forEach((side, channel) => source.buffer?.getChannelData(channel).set(side))
+  source.buffer = buffer
   const gain = context.createGain()
-  gain.gain.value = loudness * LOOP_VOLUME
+  // Several are as loud together as they are in a loop.
+  gain.gain.value = loudness * LOOP_VOLUME * (pitches.length > 1 ? 0.7 : 1)
   source.connect(gain).connect(context.destination)
   source.onended = () => gain.disconnect()
   source.start()
+  hush = () => {
+    const now = context.currentTime
+    gain.gain.setTargetAtTime(0, now, 0.01)
+    source.stop(now + 0.07)
+  }
+}
+
+/** One channel of a sound, with the others mixed in, to cut a tone from. */
+function sourceOf(name: string, buffer: AudioBuffer): Source {
+  const samples = new Float32Array(buffer.length)
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    buffer.getChannelData(channel).forEach((value, i) => (samples[i] = (samples[i] ?? 0) + value / buffer.numberOfChannels))
+  }
+  return { name, samples, sampleRate: buffer.sampleRate }
 }
 
 function describe({ stems, section }: Changes, { stems: all }: Bench): string {
@@ -299,8 +330,17 @@ export function useBench() {
     edit: setEditing,
     withOthers,
     setWithOthers,
-    tryNote,
+    tryNotes,
     saveLoop: (id: string) => void saveLoop(id),
+
+    /** The sound of a file, or of a stem by its id. */
+    async loadSource(from: string | File): Promise<Source> {
+      const stem = typeof from === 'string' ? bench.stems.find(({ id }) => id === from) : undefined
+      if (stem?.pattern) await loops.writeFiles([stem.id])
+      const blob = typeof from === 'string' ? sources.get(from) : from
+      if (!blob) throw new Error('its audio is missing')
+      return sourceOf(stem?.name ?? (from as File).name, await engine.context.decodeAudioData(await blob.arrayBuffer()))
+    },
 
     changePattern(id: string, pattern: Pattern) {
       setBench((old) => withDurations({

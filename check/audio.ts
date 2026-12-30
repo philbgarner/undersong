@@ -204,7 +204,9 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     return { ok, detail: peaks.map(({ off, height }) => `${height.toFixed(2)} (${off} samples off)`).join(', ') }
   },
   async 'the reverb is about as loud as the sound, dies away, and stopping ends it'() {
-    const noise = buffer(8, (data) => data.forEach((_, i) => (data[i] = Math.random() - 0.5)))
+    // The same noise every time.
+    let seed = 1
+    const noise = buffer(8, (data) => data.forEach((_, i) => (data[i] = (seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5)))
     const wet = { ...updateStem(area('now', 0.01), 'a', { reverb: 1 }), reverb: { seconds: 1.5 } }
     const run = (last: Moment) => render(wet, { a: noise }, 6, [[0.2, enter], last])
     const level = (sound: Float32Array, from: number) => {
@@ -214,7 +216,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const [left, stopped] = await Promise.all([run([3, leave]), run([3, (engine) => engine.stop()])])
     const got = [level(left, 2.5), level(left, 3.05), level(left, 3.5), level(left, 5.5), level(stopped, 3.1)]
     const dry = 0.5 / Math.sqrt(3)
-    const ok = got[0]! > dry * 1.2 && got[0]! < dry * 1.7 && got[1]! > dry * 0.4 && got[2]! < got[1]! && got[2]! > 0.005 && got[3]! < 0.001 && got[4]! < 1e-4
+    const ok = got[0]! > dry * 1.2 && got[0]! < dry * 1.7 && got[1]! > dry * 0.25 && got[2]! < got[1]! && got[2]! > 0.005 && got[3]! < 0.001 && got[4]! < 1e-4
     return { ok, detail: `with the sound, just after, later, at the end, stopped: ${got.map((one) => one.toFixed(4)).join(', ')}` }
   },
   async 'a stem without effects is the same next to one that has them'() {

@@ -1,7 +1,9 @@
 import { barSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
+import { areChordsGood, writeChords } from './chords.ts'
+import { TONE_CYCLES_MAX, toneWave } from './tone.ts'
 import { INSTRUMENT_RANGES, PRESETS, type Preset, type Range } from './presets.ts'
-import { WAVES, type Instrument, type Note, type Pattern, type ScaleId } from './types.ts'
+import { WAVES, type Instrument, type Note, type Pattern, type PlacedChord, type ScaleId } from './types.ts'
 
 // Editing a pattern. Every function returns a new one and leaves the old one alone.
 
@@ -41,7 +43,8 @@ export function createPattern(preset: Preset = PRESETS[0] as Preset, init: Parti
 /** Another sound for the same notes. The notes of a drum kit mean something else, so those two can't be swapped. */
 export function withPreset(pattern: Pattern, { id, sound }: Preset): Pattern {
   if (Boolean(sound.drums) !== Boolean(pattern.drums)) throw new Error('A drum kit and an instrument can\'t take the place of each other')
-  return { ...pattern, ...sound, preset: id }
+  const tone = pattern.instrument?.tone
+  return { ...pattern, ...sound, ...(sound.instrument && tone ? { instrument: { ...sound.instrument, tone } } : {}), preset: id }
 }
 
 /** Changes its instrument, or one drum of its kit. */
@@ -76,21 +79,34 @@ export function setBars(pattern: Pattern, bars: number, grid: Pick<Grid, 'beatsP
   const before = patternSteps(pattern, grid)
   const after = patternSteps({ ...pattern, bars }, grid)
   const notes: Note[] = []
+  const placed: PlacedChord[] = []
   for (let from = 0; from < after; from += before) {
     for (const note of pattern.notes) {
       if (note.step >= before || from + note.step >= after) continue
       notes.push({ ...note, step: from + note.step, length: Math.min(note.length, after - from - note.step) })
     }
+    for (const chord of pattern.chords?.placed ?? []) {
+      if (chord.step >= before || from + chord.step >= after) continue
+      placed.push({ ...chord, step: from + chord.step, length: Math.min(chord.length, before - chord.step, after - from - chord.step) })
+    }
   }
-  return { ...pattern, bars, notes }
+  return { ...pattern, bars, notes, ...(pattern.chords ? { chords: { ...pattern.chords, placed } } : {}) }
 }
 
 /** A finer or coarser grid. Notes stay where they are in time, or as near as the new steps allow. */
 export function setStepsPerBeat(pattern: Pattern, stepsPerBeat: number): Pattern {
   const factor = stepsPerBeat / pattern.stepsPerBeat
+  const placed: PlacedChord[] = []
+  for (const chord of pattern.chords?.placed ?? []) {
+    const step = Math.round(chord.step * factor)
+    const length = Math.round((chord.step + chord.length) * factor) - step
+    // Of chords that are too short for the new steps, one stays.
+    if (length > 0) placed.push({ ...chord, step, length })
+  }
+  const chords = pattern.chords ? { chords: { ...pattern.chords, placed } } : {}
   return pattern.notes.reduce(
     (made, note) => putNote(made, { ...note, step: Math.round(note.step * factor), length: Math.max(1, Math.round(note.length * factor)) }),
-    { ...pattern, stepsPerBeat, notes: [] } as Pattern,
+    { ...pattern, ...chords, stepsPerBeat, notes: [] } as Pattern,
   )
 }
 
@@ -108,10 +124,12 @@ export function setKey(pattern: Pattern, root: number, scale: ScaleId): Pattern 
     const near = [0, -1, 1, -2, 2].find((off) => isInScale({ root, scale }, pitch + shift + off)) ?? 0
     return pitch + shift + near
   }
-  return pattern.notes.reduce(
+  // Chords are written anew in the new key. Only the other notes have to be moved.
+  const moved = pattern.notes.filter((note) => !note.chord || !pattern.chords).reduce(
     (made, note) => putNote(made, { ...note, pitch: Math.min(PITCH_MAX, Math.max(0, move(note.pitch))) }),
     { ...pattern, root, scale, notes: [] } as Pattern,
   )
+  return writeChords(moved)
 }
 
 const within = (value: number, { min, max }: Range) => value >= min && value <= max
@@ -122,6 +140,9 @@ function instrumentProblems(instrument: Instrument, what: string): string[] {
     .filter((key) => !within(instrument[key], INSTRUMENT_RANGES[key]))
     .map((key) => `The "${key}" of ${what} must be from ${INSTRUMENT_RANGES[key].min} to ${INSTRUMENT_RANGES[key].max}`)
   if (!WAVES.includes(instrument.wave)) problems.push(`The wave "${instrument.wave}" of ${what} doesn't exist`)
+  const { tone } = instrument
+  if (instrument.wave === 'own' && !tone) problems.push(`The sound of ${what} is missing`)
+  if (tone && !(whole(tone.cycles, 1, TONE_CYCLES_MAX) && toneWave(tone))) problems.push(`The sound of ${what} is damaged`)
   return problems
 }
 
@@ -144,6 +165,7 @@ export function validatePattern(pattern: Pattern): string[] {
     check(whole(drum.pitch, 0, PITCH_MAX), `The pitch of "${drum.name}" must be from 0 to ${PITCH_MAX}`)
     problems.push(...instrumentProblems(drum.instrument, `"${drum.name}"`))
   }
+  check(!pattern.chords || (!drums && areChordsGood(pattern.chords)), 'The chords are out of range')
   check(notes.length <= NOTES_MAX, `A loop can't have more than ${NOTES_MAX} notes`)
   const highest = drums ? drums.length - 1 : PITCH_MAX
   const isGood = ({ step, length, pitch, volume }: Note) =>

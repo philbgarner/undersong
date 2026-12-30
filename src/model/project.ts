@@ -1,7 +1,7 @@
 import type { Cue, Echo, MixState, Reverb, Rule, Section, Stem } from './types.ts'
 import { INSTRUMENT_RANGES } from '../synth/presets.ts'
 import { validatePattern } from '../synth/pattern.ts'
-import type { Drum, Instrument, Note, Pattern } from '../synth/types.ts'
+import type { Chords, Drum, Instrument, Note, Pattern, PlacedChord, Tone } from '../synth/types.ts'
 import { validateCue } from './validate.ts'
 
 export const PROJECT_VERSION = 1
@@ -167,12 +167,17 @@ const readCue = (from: Fields, where: string): Cue => ({
 
 const INSTRUMENT_NUMBERS = Object.keys(INSTRUMENT_RANGES) as (keyof typeof INSTRUMENT_RANGES)[]
 
+function readTone(from: Fields, key: string, where: string): Tone {
+  const tone = fields(from[key], `${where}, ${key}`)
+  return { name: text(tone, 'name', where), cycles: number(tone, 'cycles', where), data: text(tone, 'data', where) }
+}
+
 function readInstrument(from: Fields, key: string, where: string): Instrument {
   const place = `${where}, ${key}`
   const instrument = fields(from[key], place)
   const numbers = Object.fromEntries(INSTRUMENT_NUMBERS.map((name) => [name, number(instrument, name, place)]))
   // An unknown wave is refused by validatePattern, as is an unknown scale.
-  return { ...numbers, wave: text(instrument, 'wave', place) } as unknown as Instrument
+  return { ...numbers, wave: text(instrument, 'wave', place), ...optional(instrument, 'tone', place, readTone) } as unknown as Instrument
 }
 
 const readDrum = (from: Fields, where: string): Drum => ({
@@ -186,7 +191,25 @@ const readNote = (from: Fields, where: string): Note => ({
   length: number(from, 'length', where),
   pitch: number(from, 'pitch', where),
   volume: number(from, 'volume', where),
+  ...(from.chord === true ? { chord: true } : {}),
 })
+
+// Unknown kinds and styles are refused by validatePattern.
+const readChord = (from: Fields, where: string): PlacedChord => ({
+  degree: number(from, 'degree', where),
+  kind: text(from, 'kind', where) as PlacedChord['kind'],
+  step: number(from, 'step', where),
+  length: number(from, 'length', where),
+})
+
+function readChords(from: Fields, key: string, where: string): Chords {
+  const chords = fields(from[key], `${where}, ${key}`)
+  return {
+    style: text(chords, 'style', where) as Chords['style'],
+    center: number(chords, 'center', where),
+    placed: list(chords, 'placed', where, readChord),
+  }
+}
 
 function readPattern(asset: Fields, key: string, asWhere: string): Pattern {
   const where = `${asWhere}, ${key}`
@@ -201,6 +224,7 @@ function readPattern(asset: Fields, key: string, asWhere: string): Pattern {
     ...(from.drums === undefined ? {} : { drums: list(from, 'drums', where, readDrum) }),
     echo: number(from, 'echo', where),
     reverb: number(from, 'reverb', where),
+    ...optional(from, 'chords', where, readChords),
     notes: list(from, 'notes', where, readNote),
   }
 }

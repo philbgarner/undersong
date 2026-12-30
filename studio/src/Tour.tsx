@@ -12,7 +12,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Make your own',
-    text: 'File > New loop (N) asks for a sound, then shows a grid. Click to add notes, and press Play to hear them. Only notes that go well together are shown. Done brings you back, and Edit > Notes opens it again.',
+    text: 'File > New loop (N) asks for a sound, then shows a grid. Click to add notes, drag to move them. "chords" builds a progression: press 1 to 7. Drag the picture under Sound to shape a note, or cut a tone from your own sound. Done brings you back; Edit > Notes opens it again.',
   },
   {
     title: 'Set the time',

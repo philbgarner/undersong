@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Stereo } from '../effects/effects.ts'
 import { parseProject, serializeProject } from '../model/project.ts'
 import {
+  chordAt, chordName, cutTone, fillChords, progressionsFor, setChord, startChords, toneWave, writeChords,
   createPattern, isInScale, noteAt, patternSeconds, pitchName, PRESETS, putNote, removeNote, renderNote, renderPattern, setBars, setKey,
   setStepsPerBeat, validatePattern, withPreset, type Note, type Pattern,
 } from './index.ts'
@@ -111,4 +112,109 @@ it('is saved with its sound', () => {
   const text = serializeProject(project)
   expect(() => parseProject(text.replace('"minor-pentatonic"', '"nice"'))).toThrow(/scale/)
   expect(() => parseProject(text.replace('"step": 0', '"step": -1'))).toThrow(/note/)
+})
+
+describe('chords', () => {
+  const empty = createPattern(preset('pad'), { scale: 'minor-pentatonic' })
+  const chords = startChords(48)
+  const full = fillChords(empty, chords, progressionsFor('minor-pentatonic')[0]!, 'triad', 16, grid)
+  const at = (pattern: Pattern, step: number) => pattern.notes.filter((one) => one.step === step).map(({ pitch }) => pitch)
+
+  it('are those of the key', () => {
+    const names = (root: number, scale: Pattern['scale'], kind: 'triad' | 'seventh') =>
+      Array.from({ length: 7 }, (_, degree) => chordName({ root, scale }, { degree, kind }))
+    expect(names(9, 'minor-pentatonic', 'triad')).toEqual(['Am', 'Bdim', 'C', 'Dm', 'Em', 'F', 'G'])
+    expect(names(0, 'major', 'seventh')).toEqual(['Cmaj7', 'Dm7', 'Em7', 'Fmaj7', 'G7', 'Am7', 'Bm7b5'])
+  })
+
+  it('fill the loop, with voices that move little', () => {
+    expect(full.chords!.placed.map((chord) => chordName(full, chord))).toEqual(['Am', 'F', 'C', 'G'])
+    expect(validatePattern(full)).toEqual([])
+    for (let bar = 1; bar < 4; bar++) {
+      const [before, after] = [at(full, (bar - 1) * 16), at(full, bar * 16)]
+      expect(after).toHaveLength(3)
+      after.forEach((pitch, i) => expect(Math.abs(pitch - before[i]!)).toBeLessThanOrEqual(4))
+    }
+  })
+
+  it('take the place of each other, but not of notes by hand', () => {
+    const byHand = putNote(full, note(18, 80))
+    const next = setChord(byHand, byHand.chords!, { step: 16, length: 16 }, { degree: 3, kind: 'triad' })
+    expect(chordName(next, chordAt(next, 20)!)).toBe('Dm')
+    expect(at(next, 16).map((pitch) => pitch % 12).sort()).toEqual([2, 5, 9])
+    expect(at(next, 18)).toEqual([80])
+    const none = setChord(next, next.chords!, { step: 16, length: 16 }, null)
+    expect([at(none, 16), at(none, 18), chordAt(none, 16)]).toEqual([[], [80], undefined])
+  })
+
+  it('follow the key, the length and the steps', () => {
+    const major = setKey(full, 0, 'major')
+    expect(major.chords!.placed.map((chord) => chordName(major, chord))).toEqual(['C', 'Am', 'Em', 'Bdim'])
+    expect(at(major, 0).map((pitch) => pitch % 12).sort()).toEqual([0, 4, 7])
+    const long = setBars(full, 8, grid)
+    expect(long.chords!.placed).toHaveLength(8)
+    expect(setStepsPerBeat(full, 2).chords!.placed.map(({ step, length }) => [step, length])).toEqual([[0, 8], [8, 8], [16, 8], [24, 8]])
+    for (const pattern of [major, long, setStepsPerBeat(full, 2)]) expect(validatePattern(pattern)).toEqual([])
+  })
+
+  it('can be played in several ways', () => {
+    for (const [style, count] of [['held', 3], ['beats', 12], ['up', 8], ['up-down', 8]] as const) {
+      const pattern = writeChords(full, { style })
+      expect(pattern.notes.filter(({ step }) => step < 16), style).toHaveLength(count)
+      expect(validatePattern(pattern)).toEqual([])
+    }
+  })
+
+  it('are saved', () => {
+    const project = { assets: [{ id: 'a', file: 'a.ogg', pattern: full }], cues: [] }
+    expect(parseProject(serializeProject(project)).assets).toEqual(project.assets)
+  })
+})
+
+describe('a tone from a sound', () => {
+  const crossings = (sound: Float32Array) => {
+    let count = 0
+    for (let i = RATE / 4 + 1; i <= (RATE * 3) / 4; i++) if (sound[i - 1]! < 0 && sound[i]! >= 0) count++
+    return count * 2
+  }
+  // 213 Hz, of which 48000 samples per second are no whole number.
+  const hum = Float32Array.from({ length: RATE }, (_, i) => 0.3 * Math.sin((2 * Math.PI * 213 * i) / RATE))
+  let seed = 1
+  const noise = Float32Array.from({ length: RATE }, () => (seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5)
+  const { instrument } = preset('chip-bass').sound
+
+  it('has the pitch of the note, whatever pitch it was cut from', () => {
+    const tone = cutTone(hum, RATE, { start: 0.4, seconds: 0.02, fit: true }, 'hum')
+    expect(tone.cycles).toBe(4)
+    for (const [pitch, frequency] of [[69, 440], [57, 220]] as const) {
+      const [left] = renderNote({ ...instrument!, wave: 'own', tone }, pitch, 1, RATE)
+      expect(Math.abs(crossings(left) - frequency)).toBeLessThanOrEqual(2)
+    }
+  })
+
+  it('repeats without a jump, also from noise', () => {
+    const tone = cutTone(hum, RATE, { start: 0, seconds: 0.013, fit: false }, 'hum')
+    const wave = toneWave(tone)!
+    expect(tone.cycles).toBe(1)
+    expect(Math.abs(wave[0]! - wave.at(-1)!)).toBeLessThan(0.05)
+    expect(cutTone(noise, RATE, { start: 0.99, seconds: 0.03, fit: true }, 'noise').cycles).toBe(1)
+  })
+
+  it('is saved, and refused when damaged', () => {
+    const tone = cutTone(hum, RATE, { start: 0.4, seconds: 0.02, fit: true }, 'hum')
+    const pattern = putNote(createPattern(preset('pluck')), note(0, 60))
+    const own = { ...pattern, instrument: { ...pattern.instrument!, wave: 'own' as const, tone } }
+    const project = { assets: [{ id: 'a', file: 'a.ogg', pattern: own }], cues: [] }
+    expect(parseProject(serializeProject(project)).assets).toEqual(project.assets)
+    expect(withPreset(own, preset('bell')).instrument!.tone).toBe(tone)
+    expect(validatePattern({ ...pattern, instrument: { ...pattern.instrument!, wave: 'own' } })).toHaveLength(1)
+    expect(validatePattern({ ...own, instrument: { ...own.instrument, tone: { ...tone, data: 'x' } } })).toHaveLength(1)
+  })
+
+  it('survives silence and sounds shorter than itself', () => {
+    for (const samples of [new Float32Array(RATE), new Float32Array(10).fill(0.5)]) {
+      const wave = toneWave(cutTone(samples, RATE, { start: 0.5, seconds: 0.03, fit: true }, 'none'))!
+      expect(wave.every(Number.isFinite)).toBe(true)
+    }
+  })
 })

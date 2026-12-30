@@ -1,6 +1,9 @@
 // The settings of an instrument, as sliders. Hearing goes by ratios, so times and frequencies do too: their sliders are from 0 to 1.
 import { INSTRUMENT_RANGES, PRESETS, type Instrument, type Pattern } from '../../src/synth/index.ts'
 
+/** The volume of a soft note. */
+export const SOFT = 0.5
+
 type NumberKey = keyof typeof INSTRUMENT_RANGES
 
 export interface Setting {
@@ -10,8 +13,8 @@ export interface Setting {
   format(value: number): string
 }
 
-const percent = (value: number) => `${Math.round(value * 100)}%`
-const time = (value: number) => (value < 1 ? `${Math.round(value * 1000)} ms` : `${value.toFixed(1)} s`)
+export const percent = (value: number) => `${Math.round(value * 100)}%`
+export const time = (value: number) => (value < 1 ? `${Math.round(value * 1000)} ms` : `${value.toFixed(1)} s`)
 const hertz = (value: number) => (value < 1000 ? `${Math.round(value)} Hz` : `${(value / 1000).toFixed(1)} kHz`)
 const semitones = (value: number) => `${Math.round(value * 100) / 100} st`
 
@@ -63,3 +66,14 @@ export function withLength(instrument: Instrument, preset: Instrument | undefine
   const base = preset ?? instrument
   return { decay: clamp(decay, 'decay'), release: clamp((base.release * decay) / base.decay, 'release') }
 }
+
+/** The volume of a note over time, in four numbers. */
+export type Envelope = Pick<Instrument, 'attack' | 'decay' | 'sustain' | 'release'>
+
+export const ENVELOPES: readonly { id: string; label: string; envelope: Envelope }[] = [
+  { id: 'pluck', label: 'plucked', envelope: { attack: 0.003, decay: 0.7, sustain: 0, release: 0.4 } },
+  { id: 'stab', label: 'short', envelope: { attack: 0.002, decay: 0.15, sustain: 0, release: 0.08 } },
+  { id: 'organ', label: 'held', envelope: { attack: 0.01, decay: 0.1, sustain: 1, release: 0.06 } },
+  { id: 'piano', label: 'struck', envelope: { attack: 0.002, decay: 2.5, sustain: 0.1, release: 0.35 } },
+  { id: 'swell', label: 'swelling', envelope: { attack: 0.9, decay: 1.5, sustain: 0.8, release: 1.5 } },
+]

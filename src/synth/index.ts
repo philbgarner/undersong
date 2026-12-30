@@ -1,6 +1,10 @@
 // Making loops from notes. Its own entry, "undersong/synth", as a game that only plays music doesn't need it.
 export * from './types.ts'
 export * from './pattern.ts'
+export {
+  chordAt, CHORD_KINDS, CHORD_STYLES, chordName, chordPitches, fillChords, progressionsFor, setChord, startChords, writeChords, type Progression,
+} from './chords.ts'
+export { cutTone, loudestAt, TONE_SECONDS, toneWave, type Cut } from './tone.ts'
 export { INSTRUMENT_RANGES, PRESETS, type Preset, type Range } from './presets.ts'
 export { pitchFrequency, renderNote, renderPattern } from './render.ts'
 export { wavFile } from './wav.ts'
