@@ -1,0 +1,22 @@
+node_modules
+dist
+.cache/
+*.tsbuildinfo
+.DS_Store
+.claude/settings.local.json
+
+# Music that isn't ours to publish. Never commit audio: tests and the demo generate their own.
+local-audio/
+*.ogg
+*.oga
+*.opus
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.aac
+*.aif
+*.aiff
+*.webm
+*.7z
+*.zip

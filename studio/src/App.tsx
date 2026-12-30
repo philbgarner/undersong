@@ -1,0 +1,201 @@
+import { useCallback, useState } from 'react'
+import type { CellPainter, ListItem } from 'atomic-tui'
+import {
+  Button, Column, Draw, Dropdown, Label, Log, Panel, Row, Scroll, Slider, Spacer, Text, TextField, TuiRoot, useTheme,
+} from 'atomic-tui/react'
+import { BPM_MAX, BPM_MIN, type Quantize } from '../../src/index.ts'
+import { AREAS, type BenchStem, type Plays } from './bench.ts'
+import { METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
+
+const PLAYS: ListItem[] = [
+  { id: 'always', label: 'always' },
+  ...AREAS.map((area) => ({ id: area, label: `in area ${area}` })),
+  { id: 'never', label: 'never' },
+]
+const TIMINGS: ListItem[] = [
+  { id: 'now', label: 'at once' },
+  { id: 'beat', label: 'next beat' },
+  { id: 'bar', label: 'next bar' },
+  { id: 'loop', label: 'next loop' },
+]
+const INSIDE = { background: '#ffb000', text: '#0c0c0e', hoverBg: '#ffc850' }
+const percent = (value: number) => `${Math.round(value * 100)}%`
+const seconds = (value: number) => `${value.toFixed(2)} s`
+
+interface NumberFieldProps {
+  label: string
+  value: number
+  min: number
+  max: number
+  whole?: boolean
+  onChange(value: number): void
+}
+
+/** A field that passes on only numbers that fit, and shows what was typed until then. */
+function NumberField({ label, value, min, max, whole = false, onChange }: NumberFieldProps) {
+  const [text, setText] = useState(String(value))
+  const [shown, setShown] = useState(value)
+  if (shown !== value) {
+    setShown(value)
+    setText(String(value))
+  }
+  const edit = (next: string) => {
+    setText(next)
+    const number = Number(next)
+    if (next.trim() === '' || !(number >= min && number <= max) || (whole && !Number.isInteger(number))) return
+    setShown(number)
+    onChange(number)
+  }
+  return (
+    <Row gap={1}>
+      <Label>{label}</Label>
+      <TextField width={6} maxLength={6} value={text} onChange={edit} onSubmit={() => setText(String(value))} />
+    </Row>
+  )
+}
+
+/** The beats of this bar, and where the loop is. */
+function Beats({ live, beatsPerBar, bars }: { live: Live; beatsPerBar: number; bars: number }) {
+  const { colors } = useTheme()
+  const { playing, bar, beat } = live
+  const draw = useCallback(
+    (painter: CellPainter) => {
+      const count = playing ? `bar ${bar + 1}/${bars}  beat ${beat + 1}/${beatsPerBar}` : 'stopped'
+      painter.text(0, 0, count, { fg: playing ? colors.textStrong : colors.textDim })
+      for (let i = 0; i < beatsPerBar; i++) {
+        const on = playing && i === beat
+        painter.fill(26 + i * 4, 0, 3, 1, '█', { fg: on ? (i === 0 ? colors.accent : colors.good) : colors.hover })
+      }
+      const across = Math.min(painter.cols, Math.max(bars, 64))
+      for (let x = 0; x < across; x++) {
+        const at = Math.floor((x * bars) / across)
+        const fg = playing && at === bar ? colors.accent : at % 2 ? colors.hover : colors.pressed
+        painter.put(x, 1, '▄', { fg })
+      }
+    },
+    [playing, bar, beat, beatsPerBar, bars, colors],
+  )
+  return <Draw width="fill" height={2} draw={draw} />
+}
+
+function Meter({ level }: { level: number }) {
+  const { colors } = useTheme()
+  const draw = useCallback(
+    (painter: CellPainter) => {
+      const cells = Math.round((Math.min(level, METER_STEPS) / METER_STEPS) * painter.cols)
+      painter.fill(0, 0, painter.cols, 1, '■', { fg: colors.hover })
+      painter.fill(0, 0, cells, 1, '■', { fg: colors.good })
+    },
+    [level, colors],
+  )
+  return <Draw width={10} height={1} draw={draw} />
+}
+
+function status(live: LiveStem | undefined, playing: boolean): string {
+  if (!live || !playing) return ''
+  if (live.wait !== null) return `${live.target > 0 ? 'starts' : 'stops'} in ${live.wait} ${live.wait === 1 ? 'beat' : 'beats'}`
+  return live.level === 0 && live.target === 0 ? 'silent' : live.level === Math.round(live.target * METER_STEPS) ? 'playing' : 'fading'
+}
+
+interface StemRowProps {
+  stem: BenchStem
+  live: LiveStem | undefined
+  playing: boolean
+  onChange(part: Partial<BenchStem>): void
+  onRemove(): void
+}
+
+function StemRow({ stem, live, playing, onChange, onRemove }: StemRowProps) {
+  return (
+    <Row gap={2}>
+      <Label width={20}>{stem.name}</Label>
+      <Dropdown width={13} items={PLAYS} value={stem.plays} onChange={(plays) => onChange({ plays: plays as Plays })} />
+      <Slider width={24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(volume) => onChange({ volume })} />
+      <Meter level={live?.level ?? 0} />
+      <Label width={18}>{status(live, playing)}</Label>
+      <Button onClick={onRemove}> x </Button>
+    </Row>
+  )
+}
+
+function Studio() {
+  const bench = useBench()
+  const { bpm, beatsPerBar, bars, quantize, fade, stems } = bench.bench
+  const live = useLive(bpm)
+  const [volume, setVolume] = useState(START_VOLUME)
+
+  return (
+    <Column width="fill" height="fill" align="stretch">
+      <Panel title="undersong studio">
+        <Row gap={2}>
+          <Button shortcut="p" disabled={stems.length === 0} onClick={live.playing ? bench.stop : bench.play}>
+            {live.playing ? ' ■ Stop (P) ' : ' ► Play (P) '}
+          </Button>
+          <Button disabled={bench.loading} onClick={bench.pickFiles}> Add files... </Button>
+          <Button disabled={bench.loading} onClick={bench.addDemo}> Add demo tones </Button>
+          <Spacer />
+          <Label>Volume</Label>
+          <Slider
+            width={22} min={0} max={1} step={0.05} value={volume} format={percent}
+            onChange={(next) => {
+              setVolume(next)
+              bench.setVolume(next)
+            }}
+          />
+        </Row>
+      </Panel>
+      <Panel title="Time">
+        <Row gap={3}>
+          <NumberField label="BPM" value={bpm} min={BPM_MIN} max={BPM_MAX} onChange={(next) => bench.change({ bpm: next })} />
+          <NumberField label="Beats per bar" value={beatsPerBar} min={1} max={16} whole onChange={(next) => bench.change({ beatsPerBar: next })} />
+          <NumberField label="Loop length in bars" value={bars} min={1} max={999} whole onChange={(next) => bench.change({ bars: next })} />
+        </Row>
+        <Beats live={live} beatsPerBar={beatsPerBar} bars={bars} />
+      </Panel>
+      <Panel title="Stems" height="fill" minHeight={6}>
+        <Scroll>
+          {stems.length === 0 && (
+            <Text>{bench.loading ? 'Loading...' : 'Drop audio files here. They stay in this browser tab.'}</Text>
+          )}
+          {stems.map((stem) => (
+            <StemRow
+              key={stem.id}
+              stem={stem}
+              live={live.stems[stem.id]}
+              playing={live.playing}
+              onChange={(part) => bench.changeStem(stem.id, part)}
+              onRemove={() => bench.removeStem(stem.id)}
+            />
+          ))}
+        </Scroll>
+      </Panel>
+      <Panel title="Triggers" gap={1}>
+        <Row gap={2}>
+          {AREAS.map((area) => (
+            <Button key={area} shortcut={area} style={bench.inside.has(area) ? INSIDE : undefined} onClick={() => bench.toggleArea(area)}>
+              {bench.inside.has(area) ? ` Leave area ${area} ` : ` Enter area ${area} `}
+            </Button>
+          ))}
+          <Button onClick={bench.reset}> Reset </Button>
+        </Row>
+        <Row gap={2}>
+          <Label>Change on the</Label>
+          <Dropdown width={13} items={TIMINGS} value={quantize} onChange={(id) => bench.change({ quantize: id as Quantize })} />
+          <Label>Fade</Label>
+          <Slider width={30} min={0} max={4} step={0.05} value={fade} format={seconds} onChange={(next) => bench.change({ fade: next })} />
+        </Row>
+      </Panel>
+      <Panel title="What happened" height={9}>
+        <Log log={bench.log} />
+      </Panel>
+    </Column>
+  )
+}
+
+export function App() {
+  return (
+    <TuiRoot minCols={100} minRows={32}>
+      <Studio />
+    </TuiRoot>
+  )
+}

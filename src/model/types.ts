@@ -1,0 +1,64 @@
+/** When a change may happen: at once, or at the next beat, bar or start of the cue's loop. */
+export type Quantize = 'now' | 'beat' | 'bar' | 'loop'
+
+export const QUANTIZE: readonly Quantize[] = ['now', 'beat', 'bar', 'loop']
+
+/** The musical time of a cue. */
+export interface Grid {
+  bpm: number
+  beatsPerBar: number
+}
+
+/** One audio file that plays in time with the others. */
+export interface Stem {
+  id: string
+  name: string
+  /** Which audio it plays. The host gives the audio itself to the engine, under this id. */
+  assetId: string
+  /** Its volume whenever it is heard, on top of what the state asks for. 1 is as recorded. */
+  volume: number
+}
+
+/**
+ * What should be heard, as a volume per stem id. A stem that is left out is decided by what is active below this state,
+ * so a state can set the whole mix or only add one stem to it.
+ */
+export interface MixState {
+  id: string
+  name: string
+  mix: Readonly<Record<string, number>>
+}
+
+/**
+ * What an event does. With `off` the state is held from the `on` event until the `off` event with the same id.
+ * Without it the state stays until another such rule goes off.
+ */
+export interface Rule {
+  id: string
+  /** The name of the event, such as "enter". */
+  on: string
+  /** The event that ends it, such as "leave". */
+  off?: string
+  /** Only for events with this id, such as "crypt". Left out: for every id. */
+  target?: string
+  /** The id of a state. */
+  state: string
+  quantize: Quantize
+  /** In seconds. */
+  fade: number
+  /** Of the held states, the highest decides. Equal ones: the latest. Default 0. */
+  priority?: number
+}
+
+/** A piece of music: stems on one grid, and how events change them. */
+export interface Cue extends Grid {
+  id: string
+  name: string
+  /** The length of its loop, for changes on "loop". A stem may be shorter, and then repeats. */
+  bars: number
+  stems: readonly Stem[]
+  states: readonly MixState[]
+  /** The state to start in. Without one, nothing is heard until an event asks for it. */
+  initial?: string
+  rules: readonly Rule[]
+}

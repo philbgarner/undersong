@@ -1,0 +1,76 @@
+# undersong
+
+Adaptive music for web games. A piece of music is a set of stems that play together, and the game's events decide which of
+them are heard. Changes wait for the beat, the bar or the loop, then fade.
+
+Plain TypeScript on the Web Audio API, with no dependencies. It knows nothing about any game or UI.
+
+## Use
+
+```ts
+import { addRule, addState, addStem, createCue, createEngine } from 'undersong'
+
+let cue = createCue({ bpm: 120, beatsPerBar: 4, bars: 32 })
+cue = addStem(cue, { id: 'drums', name: 'Drums', assetId: 'drums' })
+cue = addStem(cue, { id: 'bass', name: 'Bass', assetId: 'bass' })
+cue = { ...addState(cue, { id: 'base', name: 'Base', mix: { drums: 1 } }), initial: 'base' }
+cue = addState(cue, { id: 'crypt', name: 'Crypt', mix: { bass: 1 } })
+cue = addRule(cue, { on: 'enter', off: 'leave', target: 'crypt', state: 'crypt', quantize: 'bar', fade: 0.5 })
+
+const engine = createEngine()
+engine.setCue(cue)
+await engine.setAudio('drums', '/music/drums.ogg')   // a URL, a Blob, bytes or an AudioBuffer
+await engine.setAudio('bass', '/music/bass.ogg')
+
+playButton.onclick = () => engine.start()   // browsers allow no sound before a click or key press
+engine.send('enter', 'crypt')               // the bass comes in on the next bar
+engine.send('leave', 'crypt')               // and goes again
+```
+
+## How it decides
+
+- A **state** gives volumes for some of the stems. What it leaves out is decided by the states below it.
+- A **rule** ties an event to a state. With `off`, the state is held until that event comes with the same id. Without it, the state stays
+  until another such rule goes off.
+- The order is: held states by `priority` (equal ones: the latest first), then the state that stayed, then `initial`. A stem that none of
+  them mentions is silent.
+- Every event works out the whole mix again. Areas can overlap, and going in and out before the bar changes nothing.
+
+Events count while the music is stopped too, so it starts in the right state. `reset()` forgets them.
+
+## Audio
+
+- Stems are looped over whole bars, so their length should be a whole number of bars. A few milliseconds more or less are put right.
+  `fitLength` tells how far off a file is.
+- Stems may differ in length: a 2-bar loop repeats under a 32-bar one.
+- Audio is kept decoded, at about 21 MB per minute of stereo. A phrase that repeats four times in its file is better cut to one.
+- Stems add up. Together they shouldn't go over full volume; the engine's own volume is 0.8 by default.
+
+## Studio
+
+A test bench: drop files in, choose which area each one plays in, and press the area buttons as a game would send events.
+
+```bash
+npm install
+npm run studio:install   # once
+npm run dev
+```
+
+Files stay in the browser tab. "Add demo tones" makes some if you have none.
+
+## Commands
+
+```bash
+npm test              # the logic
+npm run check:audio   # renders the engine in a headless Chromium and measures the samples
+npm run typecheck
+npm run lint
+npm run build         # into dist/
+```
+
+`check:audio` needs an installed Chrome or Chromium; `CHROME_PATH` picks one.
+
+## Licence
+
+MIT. The studio, which is not part of the package, shows text with the IBM VGA font from atomic-tui, which is CC BY-SA 4.0: VileR,
+<https://int10h.org/oldschool-pc-fonts/>.

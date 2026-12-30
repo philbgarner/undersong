@@ -1,0 +1,28 @@
+{
+  "name": "undersong-studio",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The test bench for undersong. Not part of the library's package.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "atomic-tui": "github:philbgarner/atomic-tui#v0.1.1",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.1"
+  }
+}

@@ -1,0 +1,197 @@
+import { useEffect, useEffectEvent, useState } from 'react'
+import { createLog } from 'atomic-tui'
+import { beatSeconds, createEngine, fitLength, uniqueId, type AudioInput, type StemChange } from '../../src/index.ts'
+import { audioFiles, benchCue, defaultPlays, EMPTY_BENCH, type Area, type Bench, type BenchStem } from './bench.ts'
+import { demoTones } from './demoTones.ts'
+
+/** More than this between a file and whole bars is worth a warning. In seconds. */
+const OFF_BY = 0.02
+export const START_VOLUME = 0.8
+
+const engine = createEngine({ volume: START_VOLUME })
+const log = createLog()
+const WARNING = { color: '#e8a020' }
+
+const inWords = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+function describe(changes: readonly StemChange[], nameOf: (id: string) => string): string {
+  if (changes.length === 0) return 'nothing changes'
+  const now = engine.context.currentTime
+  return changes
+    .map(({ stem, to, at }) => {
+      const wait = at - now
+      return `${nameOf(stem)} to ${Math.round(to * 100)}% ${wait > 0.005 ? `in ${wait.toFixed(1)} s` : 'now'}`
+    })
+    .join(', ')
+}
+
+export function useBench() {
+  const [bench, setBench] = useState<Bench>(EMPTY_BENCH)
+  const [inside, setInside] = useState<ReadonlySet<Area>>(new Set())
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => engine.setCue(benchCue(bench)), [bench])
+
+  const change = (part: Partial<Bench>) => setBench((old) => ({ ...old, ...part }))
+  const changeStem = (id: string, part: Partial<Omit<BenchStem, 'id'>>) =>
+    setBench((old) => ({ ...old, stems: old.stems.map((stem) => (stem.id === id ? { ...stem, ...part } : stem)) }))
+
+  async function add(sources: readonly { name: string; input: AudioInput }[], grid: Partial<Bench> = {}) {
+    setLoading(true)
+    const timed = { ...bench, ...grid }
+    const taken = bench.stems.map((stem) => stem.id)
+    const jobs = sources.map(({ name, input }) => {
+      const id = uniqueId(name.replace(/\.\w+$/, ''), taken)
+      taken.push(id)
+      return { id, name, input }
+    })
+    const added = await Promise.all(
+      jobs.map(async ({ id, name, input }) => {
+        try {
+          const { duration } = await engine.setAudio(id, input)
+          return { id, name, duration, ...fitLength(timed, duration) }
+        } catch (error) {
+          log.add(`${name} can't be used: ${inWords(error)}`, WARNING)
+          return null
+        }
+      }),
+    )
+    const good = added.filter((one) => one !== null)
+    for (const { name, duration, bars, offBy } of good) {
+      log.add(`${name}: ${duration.toFixed(3)} s, ${bars} bars at ${timed.bpm} BPM`)
+      if (Math.abs(offBy) > OFF_BY) {
+        log.add(`${name} is ${Math.abs(offBy).toFixed(2)} s ${offBy > 0 ? 'longer' : 'shorter'} than that. Is the BPM right?`, WARNING)
+      }
+    }
+    setBench((old) => ({
+      ...old,
+      ...grid,
+      bars: good.length === 0 ? old.bars : Math.max(old.stems.length === 0 ? 1 : old.bars, ...good.map((one) => one.bars)),
+      stems: [
+        ...old.stems,
+        ...good.map(({ id, name }, i) => ({ id, name, volume: 1, plays: defaultPlays(old.stems.length + i) })),
+      ],
+    }))
+    setLoading(false)
+  }
+
+  function addFiles(files: Iterable<File>) {
+    const all = [...files]
+    const audio = audioFiles(all)
+    if (audio.length < all.length) log.add(`${all.length - audio.length} of the files are not audio`, WARNING)
+    if (audio.length > 0) void add(audio.map((file) => ({ name: file.name, input: file })))
+  }
+
+  const dropFiles = useEffectEvent((event: DragEvent) => {
+    event.preventDefault()
+    if (event.dataTransfer && !loading) addFiles(event.dataTransfer.files)
+  })
+  useEffect(() => {
+    const over = (event: DragEvent) => event.preventDefault()
+    const drop = (event: DragEvent) => dropFiles(event)
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('drop', drop)
+    }
+  }, [])
+
+  return {
+    bench,
+    inside,
+    loading,
+    log,
+    change,
+    changeStem,
+
+    removeStem(id: string) {
+      engine.removeAudio(id)
+      setBench((old) => ({ ...old, stems: old.stems.filter((stem) => stem.id !== id) }))
+    },
+
+    pickFiles() {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'audio/*'
+      input.multiple = true
+      input.onchange = () => addFiles(input.files ?? [])
+      input.click()
+    },
+
+    addDemo() {
+      const tones = demoTones(engine.context.sampleRate).map(({ name, buffer }) => ({ name, input: buffer }))
+      void add(tones, bench.stems.length === 0 ? { bpm: 120, beatsPerBar: 4 } : {})
+    },
+
+    play: () => engine.start(),
+    stop: () => engine.stop(),
+    setVolume: (volume: number) => engine.setVolume(volume),
+
+    toggleArea(area: Area) {
+      const event = inside.has(area) ? 'leave' : 'enter'
+      const changes = engine.send(event, area)
+      log.add(`${event} area ${area}: ${describe(changes, (id) => bench.stems.find((stem) => stem.id === id)?.name ?? id)}`)
+      const next = new Set(inside)
+      if (!next.delete(area)) next.add(area)
+      setInside(next)
+    },
+
+    reset() {
+      engine.reset()
+      setInside(new Set())
+      log.add('reset: outside every area')
+    },
+  }
+}
+
+export interface LiveStem {
+  /** From 0 to METER_STEPS. */
+  level: number
+  target: number
+  /** Beats until a waiting change begins, or null. */
+  wait: number | null
+}
+export interface Live {
+  playing: boolean
+  bar: number
+  beat: number
+  stems: Readonly<Record<string, LiveStem>>
+}
+
+export const METER_STEPS = 20
+
+function readLive(bpm: number): Live {
+  const { playing, position, stems, time } = engine.snapshot()
+  const beat = beatSeconds({ bpm, beatsPerBar: 1 })
+  return {
+    playing,
+    bar: position?.bar ?? 0,
+    beat: position?.beat ?? 0,
+    stems: Object.fromEntries(
+      [...stems].map(([id, { value, target, pending }]) => [
+        id,
+        { level: Math.round(value * METER_STEPS), target, wait: pending && Math.ceil((pending.at - time) / beat) },
+      ]),
+    ),
+  }
+}
+
+/** What the engine is doing, looked at every frame. Renders again only when something visible changed. */
+export function useLive(bpm: number): Live {
+  const [live, setLive] = useState(() => readLive(bpm))
+  useEffect(() => {
+    let frame = 0
+    let last = ''
+    const look = () => {
+      const next = readLive(bpm)
+      const key = JSON.stringify(next)
+      if (key !== last) setLive(next)
+      last = key
+      frame = requestAnimationFrame(look)
+    }
+    look()
+    return () => cancelAnimationFrame(frame)
+  }, [bpm])
+  return live
+}
