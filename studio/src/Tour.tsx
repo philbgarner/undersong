@@ -16,11 +16,11 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Choose where stems play',
-    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. The slider is its volume.',
+    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. "+ Area" adds more areas. The slider is its volume.',
   },
   {
     title: 'Play and trigger',
-    text: 'Press Play (P), then "Enter area 1" (1). Its stem comes in on the next bar. Press it again to leave. "Change on the" and "Fade" set when and how fast stems change.',
+    text: 'Press Play (P), then "Enter area 1" (1). Its stem comes in on the next bar. Press it again to leave. You can be in several areas at once. "Change on the" and "Fade" set when and how fast stems change.',
   },
   {
     title: 'Layers or loops',

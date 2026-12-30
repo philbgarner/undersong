@@ -5,9 +5,12 @@ import {
   type Project, type Quantize,
 } from '../../src/index.ts'
 
-export const AREAS = ['1', '2', '3', '4'] as const
-export type Area = (typeof AREAS)[number]
+/** Its number, from "1". A game's areas go by it, so it never changes. */
+export type Area = `${number}`
 export type Plays = 'always' | 'never' | Area
+
+/** The first `count` areas. */
+export const areaList = (count: number): Area[] => Array.from({ length: count }, (_, i): Area => `${i + 1}`)
 
 export interface BenchStem {
   /** Also the id of its audio. */
@@ -32,6 +35,8 @@ export interface Bench {
   quantize: Quantize
   /** In seconds. */
   fade: number
+  /** How many areas there are. */
+  areas: number
   stems: readonly BenchStem[]
 }
 
@@ -39,11 +44,15 @@ export interface Bench {
 export const MODE_FADE: Readonly<Record<Mode, number>> = { layers: 0.5, loops: 0.02 }
 
 export const EMPTY_BENCH: Bench = {
-  name: 'My music', credits: '', mode: 'layers', bpm: 120, beatsPerBar: 4, bars: 4, quantize: 'bar', fade: MODE_FADE.layers, stems: [],
+  name: 'My music', credits: '', mode: 'layers', bpm: 120, beatsPerBar: 4, bars: 4, quantize: 'bar', fade: MODE_FADE.layers, areas: 4, stems: [],
 }
 
-/** The first stem always plays, and every next one gets the next area, until they run out. */
-export const defaultPlays = (index: number): Plays => (index === 0 ? 'always' : (AREAS[index - 1] ?? 'never'))
+/** The first stem always plays, and every next one gets the next area. */
+export const defaultPlays = (index: number): Plays => (index === 0 ? 'always' : `${index}`)
+
+/** How many areas these stems need, and no fewer than `least`. */
+export const areasFor = (stems: readonly Pick<BenchStem, 'plays'>[], least: number) =>
+  Math.max(least, ...stems.map(({ plays }) => (plays === 'always' || plays === 'never' ? 0 : Number(plays))))
 
 const areaId = (area: Area) => `area-${area}`
 
@@ -52,9 +61,9 @@ export function benchCue(bench: Bench): Cue {
 }
 
 /** Every place is a section, with the stems that play there. An area without stems changes nothing. */
-function loopsCue({ stems, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
+function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
   let cue = createCue({ id: 'bench', name: 'Bench', bpm, beatsPerBar, bars })
-  for (const plays of ['always', ...AREAS] as const) {
+  for (const plays of ['always', ...areaList(areas)] as const) {
     const own = stems.filter((stem) => stem.plays === plays)
     const id = plays === 'always' ? plays : areaId(plays)
     const name = plays === 'always' ? 'Always' : `Area ${plays}`
@@ -71,12 +80,12 @@ function loopsCue({ stems, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue
   return { ...cue, initial: 'always' }
 }
 
-function layersCue({ stems, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
+function layersCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
   const mixOf = (plays: Plays) => Object.fromEntries(stems.filter((stem) => stem.plays === plays).map(({ id }) => [id, 1]))
   let cue = createCue({ id: 'bench', name: 'Bench', bpm, beatsPerBar, bars })
   for (const { id, name, volume } of stems) cue = addStem(cue, { id, name, volume, assetId: id })
   cue = { ...addState(cue, { id: 'always', name: 'Always', mix: mixOf('always') }), initial: 'always' }
-  for (const area of AREAS) {
+  for (const area of areaList(areas)) {
     cue = addState(cue, { id: areaId(area), name: `Area ${area}`, mix: mixOf(area) })
     cue = addRule(cue, { on: 'enter', off: 'leave', target: area, state: areaId(area), quantize, fade })
   }
@@ -101,15 +110,16 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
   if (!cue || project.cues.length > 1) throw new Error('The studio opens only projects with one piece of music')
   const { name, bpm, beatsPerBar, bars } = cue
   const mode: Mode = cue.sections?.length ? 'loops' : 'layers'
+  const areas = cue.states.filter((state) => /^area-\d+$/.test(state.id)).length
   const placeOf = (stem: string, section: string | undefined): Plays => {
     const place = mode === 'loops' ? section : cue.states.find((state) => Object.hasOwn(state.mix, stem))?.id
-    return place === 'always' ? place : (AREAS.find((area) => areaId(area) === place) ?? 'never')
+    return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? 'never')
   }
   const stems = cue.stems.map(({ id, name, volume, section }) => ({
     id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section),
   }))
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
-  const bench: Bench = { name, credits: project.credits ?? '', mode, bpm, beatsPerBar, bars, quantize, fade, stems }
+  const bench: Bench = { name, credits: project.credits ?? '', mode, bpm, beatsPerBar, bars, quantize, fade, areas, stems }
   // Whatever got lost on the way would be lost for good at the next save.
   const inOrder = (one: Project) => {
     const [only] = parseProject(serializeProject(one)).cues

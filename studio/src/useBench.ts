@@ -5,7 +5,7 @@ import {
   unpackProject, type Changes,
 } from '../../src/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
-import { audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, projectBench, type Area, type Bench, type BenchStem } from './bench.ts'
+import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, projectBench, type Area, type Bench, type BenchStem } from './bench.ts'
 import { demoTones } from './demoTones.ts'
 import { LOG_WARNING } from './palettes.ts'
 
@@ -79,15 +79,19 @@ export function useBench() {
         log.add(`${name} is ${Math.abs(offBy).toFixed(2)} s ${offBy > 0 ? 'longer' : 'shorter'} than that. Is the BPM right?`, WARNING)
       }
     }
-    setBench((old) => ({
-      ...old,
-      ...grid,
-      bars: good.length === 0 ? old.bars : Math.max(old.stems.length === 0 ? 1 : old.bars, ...good.map((one) => one.bars)),
-      stems: [
+    setBench((old) => {
+      const stems = [
         ...old.stems,
         ...good.map(({ id, name, duration }, i) => ({ id, name, duration, volume: 1, plays: defaultPlays(old.stems.length + i) })),
-      ],
-    }))
+      ]
+      return {
+        ...old,
+        ...grid,
+        bars: good.length === 0 ? old.bars : Math.max(old.stems.length === 0 ? 1 : old.bars, ...good.map((one) => one.bars)),
+        areas: areasFor(stems, old.areas),
+        stems,
+      }
+    })
     setLoading(false)
   }
 
@@ -230,6 +234,19 @@ export function useBench() {
       const next = new Set(inside)
       if (!next.delete(area)) next.add(area)
       setInside(next)
+    },
+
+    addArea: () => setBench((old) => ({ ...old, areas: old.areas + 1 })),
+
+    /** Take away the last area. Only while no stem plays there. */
+    removeArea() {
+      const last: Area = `${bench.areas}`
+      if (bench.areas < 2 || areasFor(bench.stems, 0) === bench.areas) return
+      if (inside.has(last)) {
+        engine.send('leave', last)
+        setInside(new Set([...inside].filter((area) => area !== last)))
+      }
+      setBench((old) => ({ ...old, areas: old.areas - 1 }))
     },
 
     reset() {

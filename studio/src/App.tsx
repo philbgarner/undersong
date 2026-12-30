@@ -4,7 +4,7 @@ import {
   Button, Column, Dialog, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, type Quantize } from '../../src/index.ts'
-import { AREAS, MODE_FADE, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
@@ -13,11 +13,13 @@ import { useColours, type Colours } from './themes.ts'
 import { useTour } from './useTour.ts'
 import { METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
 
-const PLAYS: ListItem[] = [
+const playsItems = (areas: number): ListItem[] => [
   { id: 'always', label: 'always' },
-  ...AREAS.map((area) => ({ id: area, label: `in area ${area}` })),
   { id: 'never', label: 'never' },
+  ...areaList(areas).map((area) => ({ id: area, label: `in area ${area}` })),
 ]
+/** The most rows of area buttons shown at once, where the panel doesn't scroll as a whole. */
+const AREA_ROWS = 3
 const REPLACE = [
   { id: 'keep', label: 'Keep this one' },
   { id: 'go', label: 'Lose them' },
@@ -120,6 +122,7 @@ function status(live: LiveStem | undefined, playing: boolean): string {
 
 interface StemRowProps {
   stem: BenchStem
+  places: ListItem[]
   live: LiveStem | undefined
   playing: boolean
   roomy: boolean
@@ -128,8 +131,8 @@ interface StemRowProps {
 }
 
 /** One row, or two where there is no room for that. */
-function StemRow({ stem, live, playing, roomy, onChange, onRemove }: StemRowProps) {
-  const plays = <Dropdown width={13} items={PLAYS} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
+function StemRow({ stem, places, live, playing, roomy, onChange, onRemove }: StemRowProps) {
+  const plays = <Dropdown width={13} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
   const volume = (
     <Slider width={24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(next) => onChange({ volume: next })} />
   )
@@ -180,7 +183,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     [colors],
   )
   const bench = useBench()
-  const { name, mode, bpm, beatsPerBar, bars, quantize, fade, stems } = bench.bench
+  const { name, mode, bpm, beatsPerBar, bars, quantize, fade, areas, stems } = bench.bench
+  const places = useMemo(() => playsItems(areas), [areas])
   const live = useLive(bpm)
   const tour = useTour(TOUR_STEPS)
   const [volume, setVolume] = useState(START_VOLUME)
@@ -279,6 +283,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         <StemRow
           key={stem.id}
           stem={stem}
+          places={places}
           live={live.stems[stem.id]}
           playing={live.playing}
           roomy={roomy}
@@ -289,6 +294,19 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     </>
   )
   const area = roomy ? 'area ' : ''
+  // As many side by side as fit: a button is at most " Leave area " and the number, and there is a gap after each.
+  const buttonWidth = ` Leave ${area}${areas} `.length + (roomy ? 2 : 1)
+  const perRow = Math.max(1, Math.floor((cols - 6) / buttonWidth))
+  const areaRows = Array.from({ length: Math.ceil(areas / perRow) }, (_, i) => areaList(areas).slice(i * perRow, (i + 1) * perRow))
+  const areaButtons = areaRows.map((row) => (
+    <Row key={row[0]} gap={roomy ? 2 : 1}>
+      {row.map((one) => (
+        <Button key={one} {...(one.length === 1 ? { shortcut: one } : {})} style={bench.inside.has(one) ? insideStyle : undefined} onClick={() => bench.toggleArea(one)}>
+          {bench.inside.has(one) ? ` Leave ${area}${one} ` : ` Enter ${area}${one} `}
+        </Button>
+      ))}
+    </Row>
+  ))
   const panels = (
     <>
       <Panel title="undersong studio">
@@ -323,13 +341,11 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         <Panel title="Stems">{stemRows}</Panel>
       )}
       <Panel title="Triggers" gap={roomy ? 1 : 0}>
+        {roomy && areaRows.length > AREA_ROWS ? <Scroll height={AREA_ROWS}>{areaButtons}</Scroll> : <Column>{areaButtons}</Column>}
         <Row gap={roomy ? 2 : 1}>
-          {AREAS.map((one) => (
-            <Button key={one} shortcut={one} style={bench.inside.has(one) ? insideStyle : undefined} onClick={() => bench.toggleArea(one)}>
-              {bench.inside.has(one) ? ` Leave ${area}${one} ` : ` Enter ${area}${one} `}
-            </Button>
-          ))}
-          <Button onClick={bench.reset}> Reset </Button>
+          <Button onClick={bench.addArea}> + Area </Button>
+          <Button disabled={areas < 2 || areasFor(stems, 0) === areas} onClick={bench.removeArea}>{` - Area ${areas} `}</Button>
+          <Button onClick={bench.reset}> Leave all </Button>
         </Row>
         <Row gap={2}>
           <Label>An area</Label>
