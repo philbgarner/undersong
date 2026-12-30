@@ -5,6 +5,8 @@ import {
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, type Quantize } from '../../src/index.ts'
 import { AREAS, type BenchStem, type Plays } from './bench.ts'
+import { Tour, TOUR_STEPS } from './Tour.tsx'
+import { useTour } from './useTour.ts'
 import { METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
 
 const PLAYS: ListItem[] = [
@@ -122,6 +124,7 @@ function Studio() {
   const bench = useBench()
   const { bpm, beatsPerBar, bars, quantize, fade, stems } = bench.bench
   const live = useLive(bpm)
+  const tour = useTour(TOUR_STEPS)
   const [volume, setVolume] = useState(START_VOLUME)
 
   return (
@@ -133,6 +136,7 @@ function Studio() {
           </Button>
           <Button disabled={bench.loading} onClick={bench.pickFiles}> Add files... </Button>
           <Button disabled={bench.loading} onClick={bench.addDemo}> Add demo tones </Button>
+          <Button onClick={tour.start}> Tour </Button>
           <Spacer />
           <Label>Volume</Label>
           <Slider
@@ -188,6 +192,7 @@ function Studio() {
       <Panel title="What happened" height={9}>
         <Log log={bench.log} />
       </Panel>
+      <Tour tour={tour} />
     </Column>
   )
 }
