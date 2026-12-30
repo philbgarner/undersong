@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { CellPainter, ListItem } from 'atomic-tui'
 import {
-  Button, Column, Dialog, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useShortcut, useTheme,
+  Button, Column, Dialog, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, type Quantize } from '../../src/index.ts'
 import { AREAS, MODE_FADE, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
 import { ThemesDialog } from './ThemesDialog.tsx'
@@ -121,24 +122,58 @@ interface StemRowProps {
   stem: BenchStem
   live: LiveStem | undefined
   playing: boolean
+  roomy: boolean
   onChange(part: Partial<BenchStem>): void
   onRemove(): void
 }
 
-function StemRow({ stem, live, playing, onChange, onRemove }: StemRowProps) {
+/** One row, or two where there is no room for that. */
+function StemRow({ stem, live, playing, roomy, onChange, onRemove }: StemRowProps) {
+  const plays = <Dropdown width={13} items={PLAYS} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
+  const volume = (
+    <Slider width={24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(next) => onChange({ volume: next })} />
+  )
+  const meter = <Meter level={playing ? (live?.level ?? 0) : 0} />
+  const state = <Label width={18}>{status(live, playing)}</Label>
+  const remove = <Button onClick={onRemove}> x </Button>
+  if (roomy) {
+    return (
+      <Row gap={2}>
+        <Label width={20}>{stem.name}</Label>
+        {plays}
+        {volume}
+        {meter}
+        {state}
+        {remove}
+      </Row>
+    )
+  }
   return (
-    <Row gap={2}>
-      <Label width={20}>{stem.name}</Label>
-      <Dropdown width={13} items={PLAYS} value={stem.plays} onChange={(plays) => onChange({ plays: plays as Plays })} />
-      <Slider width={24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(volume) => onChange({ volume })} />
-      <Meter level={playing ? (live?.level ?? 0) : 0} />
-      <Label width={18}>{status(live, playing)}</Label>
-      <Button onClick={onRemove}> x </Button>
-    </Row>
+    <Column>
+      <Row gap={2}>
+        <Label width={24}>{stem.name}</Label>
+        {plays}
+        <Label width={10}> </Label>
+        {remove}
+      </Row>
+      <Row gap={2}>
+        {volume}
+        {meter}
+        {state}
+      </Row>
+    </Column>
   )
 }
 
-function Studio({ colours }: { colours: Colours }) {
+interface StudioProps {
+  colours: Colours
+  fontSize: FontSize
+  onFontSize(size: FontSize): void
+}
+
+function Studio({ colours, fontSize, onFontSize }: StudioProps) {
+  const { cols, rows } = useGrid()
+  const roomy = cols >= ROOMY_COLS && rows >= ROOMY_ROWS
   const { colors } = useTheme()
   const insideStyle = useMemo(
     () => ({ background: colors.accent, text: colors.accentText, hoverBg: colors.accent, pressedBg: colors.accent }),
@@ -181,6 +216,13 @@ function Studio({ colours }: { colours: Colours }) {
         { id: 'light', label: 'Light mode', glyph: colours.mode === 'light' ? '✓' : ' ' },
         { id: 'themes', label: 'Themes...' },
         { id: 'line', separator: true },
+        ...FONT_SIZES.map((size) => ({
+          id: `size-${size}`,
+          label: `Font size ${size}`,
+          glyph: size === fontSize ? '✓' : ' ',
+          ...(fontSizeFits(size) ? {} : { disabled: true, hint: 'window too small' }),
+        })),
+        { id: 'line-2', separator: true },
         { id: 'tour-start', label: 'Show the tour at the start', glyph: tour.hidden ? ' ' : '✓' },
       ],
     },
@@ -205,6 +247,7 @@ function Studio({ colours }: { colours: Colours }) {
     tour: tour.start,
     light: () => colours.setMode(colours.mode === 'light' ? 'dark' : 'light'),
     themes: () => setThemes(true),
+    ...Object.fromEntries(FONT_SIZES.map((size) => [`size-${size}`, () => onFontSize(size)])),
     'tour-start': () => tour.setHidden(!tour.hidden),
     about: () => setAbout(true),
   }
@@ -215,58 +258,75 @@ function Studio({ colours }: { colours: Colours }) {
     if (!loading && !empty) bench.save()
   })
 
-  return (
-    <Column width="fill" height="fill" align="stretch">
-      <MenuBar menus={menus} onSelect={run} status={`${name || 'No name'}${bench.unsaved ? ' (not saved)' : ''}`} />
+  const volumeSlider = (
+    <Row gap={2}>
+      <Label>Volume</Label>
+      <Slider
+        width={22} min={0} max={1} step={0.05} value={volume} format={percent}
+        onChange={(next) => {
+          setVolume(next)
+          bench.setVolume(next)
+        }}
+      />
+    </Row>
+  )
+  const stemRows = (
+    <>
+      {empty && (
+        <Text>{loading ? 'Loading...' : 'Drop audio files or a saved project here, or use the File menu. Nothing is uploaded.'}</Text>
+      )}
+      {stems.map((stem) => (
+        <StemRow
+          key={stem.id}
+          stem={stem}
+          live={live.stems[stem.id]}
+          playing={live.playing}
+          roomy={roomy}
+          onChange={(part) => bench.changeStem(stem.id, part)}
+          onRemove={() => bench.removeStem(stem.id)}
+        />
+      ))}
+    </>
+  )
+  const area = roomy ? 'area ' : ''
+  const panels = (
+    <>
       <Panel title="undersong studio">
         <Row gap={2}>
           <Button shortcut="p" disabled={empty} onClick={live.playing ? bench.stop : bench.play}>
             {live.playing ? ' ■ Stop (P) ' : ' ► Play (P) '}
           </Button>
-          <Label>Project name</Label>
-          <TextField width={24} maxLength={60} value={name} onChange={(next) => bench.change({ name: next })} />
+          <Label>{roomy ? 'Project name' : 'Name'}</Label>
+          <TextField width={roomy ? 24 : 18} maxLength={60} value={name} onChange={(next) => bench.change({ name: next })} />
           <Button onClick={() => setCredits(true)}> Credits... </Button>
           <Spacer />
-          <Label>Volume</Label>
-          <Slider
-            width={22} min={0} max={1} step={0.05} value={volume} format={percent}
-            onChange={(next) => {
-              setVolume(next)
-              bench.setVolume(next)
-            }}
-          />
+          {roomy && volumeSlider}
         </Row>
+        {!roomy && volumeSlider}
       </Panel>
       <Panel title="Time">
-        <Row gap={3}>
+        <Row gap={roomy ? 3 : 1}>
           <NumberField label="BPM" value={bpm} min={BPM_MIN} max={BPM_MAX} onChange={(next) => bench.change({ bpm: next })} />
           <NumberField label="Beats per bar" value={beatsPerBar} min={1} max={16} whole onChange={(next) => bench.change({ beatsPerBar: next })} />
-          <NumberField label="Loop length in bars" value={bars} min={1} max={999} whole disabled={mode === 'loops'} onChange={(next) => bench.change({ bars: next })} />
+          <NumberField
+            label={roomy ? 'Loop length in bars' : 'Loop in bars'} value={bars} min={1} max={999} whole disabled={mode === 'loops'}
+            onChange={(next) => bench.change({ bars: next })}
+          />
         </Row>
         <Beats live={live} beatsPerBar={beatsPerBar} bars={live.playing ? live.bars : bars} />
       </Panel>
-      <Panel title="Stems" height="fill" minHeight={6}>
-        <Scroll>
-          {stems.length === 0 && (
-            <Text>{bench.loading ? 'Loading...' : 'Drop audio files or a saved project here, or use the File menu. Nothing is uploaded.'}</Text>
-          )}
-          {stems.map((stem) => (
-            <StemRow
-              key={stem.id}
-              stem={stem}
-              live={live.stems[stem.id]}
-              playing={live.playing}
-              onChange={(part) => bench.changeStem(stem.id, part)}
-              onRemove={() => bench.removeStem(stem.id)}
-            />
-          ))}
-        </Scroll>
-      </Panel>
-      <Panel title="Triggers" gap={1}>
-        <Row gap={2}>
-          {AREAS.map((area) => (
-            <Button key={area} shortcut={area} style={bench.inside.has(area) ? insideStyle : undefined} onClick={() => bench.toggleArea(area)}>
-              {bench.inside.has(area) ? ` Leave area ${area} ` : ` Enter area ${area} `}
+      {roomy ? (
+        <Panel title="Stems" height="fill" minHeight={6}>
+          <Scroll>{stemRows}</Scroll>
+        </Panel>
+      ) : (
+        <Panel title="Stems">{stemRows}</Panel>
+      )}
+      <Panel title="Triggers" gap={roomy ? 1 : 0}>
+        <Row gap={roomy ? 2 : 1}>
+          {AREAS.map((one) => (
+            <Button key={one} shortcut={one} style={bench.inside.has(one) ? insideStyle : undefined} onClick={() => bench.toggleArea(one)}>
+              {bench.inside.has(one) ? ` Leave ${area}${one} ` : ` Enter ${area}${one} `}
             </Button>
           ))}
           <Button onClick={bench.reset}> Reset </Button>
@@ -282,12 +342,22 @@ function Studio({ colours }: { colours: Colours }) {
           <Label>Change on the</Label>
           <Dropdown width={13} items={TIMINGS} value={quantize} onChange={(id) => bench.change({ quantize: id as Quantize })} />
           <Label>Fade</Label>
-          <Slider width={30} min={0} max={4} step={0.01} value={fade} format={seconds} onChange={(next) => bench.change({ fade: next })} />
+          <Slider
+            width={roomy ? 30 : 20} min={0} max={4} step={0.01} value={fade} format={seconds}
+            onChange={(next) => bench.change({ fade: next })}
+          />
         </Row>
       </Panel>
       <Panel title="What happened" height={9}>
         <Log log={bench.log} />
       </Panel>
+    </>
+  )
+
+  return (
+    <Column width="fill" height="fill" align="stretch">
+      <MenuBar menus={menus} onSelect={run} status={`${name || 'No name'}${bench.unsaved ? ' (not saved)' : ''}`} />
+      {roomy ? panels : <Scroll><Column width="fill" align="stretch">{panels}</Column></Scroll>}
       <Tour tour={tour} />
       <Dialog
         open={bench.waiting !== null}
@@ -298,12 +368,12 @@ function Studio({ colours }: { colours: Colours }) {
         onClose={bench.forgetWaiting}
       />
       <Dialog
-        open={credits} title="Credits" width={66} maxWidth={66} buttons={CLOSE}
+        open={credits} title="Credits" width={Math.min(66, cols - 2)} maxWidth={66} buttons={CLOSE}
         onSelect={() => setCredits(false)} onClose={() => setCredits(false)}
       >
         <Text>Who made the music, how it may be used, and where to find them. It is saved in the project as CREDITS.txt.</Text>
         <TextArea
-          width="fill" height={12} maxLength={20_000} placeholder={CREDITS_HINT}
+          width="fill" height={Math.min(12, rows - 9)} maxLength={20_000} placeholder={CREDITS_HINT}
           value={bench.bench.credits} onChange={(next) => bench.change({ credits: next })}
         />
       </Dialog>
@@ -318,12 +388,13 @@ function Studio({ colours }: { colours: Colours }) {
 
 export function App() {
   const colours = useColours()
+  const [fontSize, setFontSize] = useFontSize()
   // For what the text grid leaves free at the edges.
   const page = colours.chosen[colours.mode].palette.surface
   useEffect(() => document.documentElement.style.setProperty('--page', page), [page])
   return (
-    <TuiRoot theme={colours.theme} minCols={100} minRows={32}>
-      <Studio colours={colours} />
+    <TuiRoot theme={colours.theme} scale={Number(fontSize)} minCols={MIN_COLS} minRows={MIN_ROWS}>
+      <Studio colours={colours} fontSize={fontSize} onFontSize={setFontSize} />
     </TuiRoot>
   )
 }
