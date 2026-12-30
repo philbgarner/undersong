@@ -14,6 +14,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./synth": {
+      "types": "./dist/synth/index.d.ts",
+      "import": "./dist/synth/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

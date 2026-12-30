@@ -1,0 +1,65 @@
+// The settings of an instrument, as sliders. Hearing goes by ratios, so times and frequencies do too: their sliders are from 0 to 1.
+import { INSTRUMENT_RANGES, PRESETS, type Instrument, type Pattern } from '../../src/synth/index.ts'
+
+type NumberKey = keyof typeof INSTRUMENT_RANGES
+
+export interface Setting {
+  key: NumberKey
+  label: string
+  byRatio: boolean
+  format(value: number): string
+}
+
+const percent = (value: number) => `${Math.round(value * 100)}%`
+const time = (value: number) => (value < 1 ? `${Math.round(value * 1000)} ms` : `${value.toFixed(1)} s`)
+const hertz = (value: number) => (value < 1000 ? `${Math.round(value)} Hz` : `${(value / 1000).toFixed(1)} kHz`)
+const semitones = (value: number) => `${Math.round(value * 100) / 100} st`
+
+const setting = (key: NumberKey, label: string, format: Setting['format'], byRatio = false): Setting => ({ key, label, format, byRatio })
+
+export const SETTINGS: readonly Setting[] = [
+  setting('volume', 'Volume', percent),
+  setting('second', 'Second wave', percent),
+  setting('interval', 'It is higher by', semitones),
+  setting('detune', 'Out of tune', (value) => `${Math.round(value)} cents`),
+  setting('noise', 'Hiss', percent),
+  setting('metal', 'Metal', percent),
+  setting('attack', 'Fade in', time, true),
+  setting('decay', 'Fall', time, true),
+  setting('sustain', 'Held volume', percent),
+  setting('release', 'Fade out', time, true),
+  setting('cutoff', 'High cut', hertz, true),
+  setting('lowCut', 'Low cut', hertz, true),
+  setting('resonance', 'Ringing', percent),
+  setting('sweep', 'High cut falls by', (value) => `${value.toFixed(1)} oct`),
+  setting('sweepTime', 'In', time, true),
+  setting('drop', 'Pitch falls by', semitones),
+  setting('dropTime', 'In', time, true),
+  setting('wobble', 'Wobble', semitones),
+  setting('wobbleRate', 'Wobble speed', (value) => `${value.toFixed(1)} Hz`, true),
+]
+
+const clamp = (value: number, key: NumberKey) => Math.min(INSTRUMENT_RANGES[key].max, Math.max(INSTRUMENT_RANGES[key].min, value))
+
+/** Where a slider from 0 to 1 is for a value. */
+export function toSlider({ key, byRatio }: Pick<Setting, 'key' | 'byRatio'>, value: number): number {
+  const { min, max } = INSTRUMENT_RANGES[key]
+  return byRatio ? Math.log(value / min) / Math.log(max / min) : (value - min) / (max - min)
+}
+
+export function fromSlider({ key, byRatio }: Pick<Setting, 'key' | 'byRatio'>, at: number): number {
+  const { min, max } = INSTRUMENT_RANGES[key]
+  return clamp(byRatio ? min * (max / min) ** at : min + (max - min) * at, key)
+}
+
+/** The instrument as its preset has it. */
+export function presetInstrument({ preset }: Pattern, drum: number): Instrument | undefined {
+  const sound = PRESETS.find(({ id }) => id === preset)?.sound
+  return sound?.drums?.[drum]?.instrument ?? sound?.instrument
+}
+
+/** Another length: how it falls and how it fades out change together, in the measure that the preset has. */
+export function withLength(instrument: Instrument, preset: Instrument | undefined, decay: number): Partial<Instrument> {
+  const base = preset ?? instrument
+  return { decay: clamp(decay, 'decay'), release: clamp((base.release * decay) / base.decay, 'release') }
+}

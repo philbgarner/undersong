@@ -19,6 +19,24 @@ export interface Stem {
   volume: number
   /** The section it belongs to. Left out: it plays on through every section. */
   section?: string
+  /** How much of it goes into the cue's echo, from 0 to 1. Default 0. */
+  echo?: number
+  /** How much of it goes into the cue's reverb, from 0 to 1. Default 0. */
+  reverb?: number
+}
+
+/** Repeats in time with the music, shared by the stems of a cue. */
+export interface Echo {
+  /** From one repeat to the next. */
+  beats: number
+  /** How loud each repeat is next to the one before, from 0 (only one) to ECHO_REPEAT_MAX. */
+  repeat: number
+}
+
+/** The room that the stems of a cue share. */
+export interface Reverb {
+  /** How long it takes to die away. */
+  seconds: number
 }
 
 /** A part of the music that takes the place of another, and starts from its beginning when it does. */
@@ -74,4 +92,8 @@ export interface Cue extends Grid {
   /** The state to start in. Without one, nothing is heard until an event asks for it. */
   initial?: string
   rules: readonly Rule[]
+  /** Only heard on stems that ask for it. Default DEFAULT_ECHO. */
+  echo?: Echo
+  /** Only heard on stems that ask for it. Default DEFAULT_REVERB. */
+  reverb?: Reverb
 }

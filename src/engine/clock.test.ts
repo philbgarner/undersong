@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { fitLength, nextBoundary, positionAt } from './clock.ts'
+import { fitLength, guessGrids, nextBoundary, positionAt } from './clock.ts'
 
 const grid = { bpm: 120, beatsPerBar: 4, bars: 4 }
 
@@ -31,4 +31,29 @@ it('fits audio to whole bars', () => {
   expect(fitLength(grid, 64)).toEqual({ bars: 32, seconds: 64, offBy: 0 })
   expect(fitLength(grid, 0.1).bars).toBe(1)
   expect(fitLength(grid, 7.9).offBy).toBeCloseTo(-0.1)
+})
+
+it('guesses the BPM from the lengths', () => {
+  expect(guessGrids([8], 4)[0]).toEqual({ bpm: 120, bars: 4 })
+  expect(guessGrids([64, 2, 16], 4)[0]).toEqual({ bpm: 120, bars: 32 })
+  expect(guessGrids([(32 * 60) / 90], 4)[0]).toEqual({ bpm: 90, bars: 8 })
+  expect(guessGrids([(24 * 60) / 100], 3)[0]).toEqual({ bpm: 100, bars: 8 })
+})
+
+it('guesses a whole BPM for files that are some milliseconds off', () => {
+  expect(guessGrids([7.99, 16.01], 4)[0]).toEqual({ bpm: 120, bars: 8 })
+})
+
+it('offers other BPMs too, and only those that fit every file', () => {
+  const guesses = guessGrids([8, 12], 4)
+  expect(guesses).toContainEqual({ bpm: 120, bars: 6 })
+  for (const { bpm } of guesses) {
+    for (const duration of [8, 12]) expect(Math.abs(fitLength({ bpm, beatsPerBar: 4 }, duration).offBy)).toBeLessThanOrEqual(0.02)
+  }
+})
+
+it('guesses nothing where nothing fits', () => {
+  expect(guessGrids([], 4)).toEqual([])
+  expect(guessGrids([0], 4)).toEqual([])
+  expect(guessGrids([1, 1.37], 4)).toEqual([])
 })

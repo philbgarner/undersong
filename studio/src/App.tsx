@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { CellPainter, ListItem } from 'atomic-tui'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CellPainter, ListItem, UiNode } from 'atomic-tui'
 import {
-  Button, Column, Dialog, Draw, Dropdown, Label, Log, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
+  Button, Column, Dialog, Draw, Dropdown, Label, Log, Menu, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
-import { BPM_MAX, BPM_MIN, type Quantize } from '../../src/index.ts'
+import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
+import { PRESETS } from '../../src/synth/index.ts'
+import { EffectsDialog } from './EffectsDialog.tsx'
+import { LoopEditor } from './LoopEditor.tsx'
 import { areaList, areasFor, MODE_FADE, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
@@ -31,6 +34,15 @@ const ABOUT = `undersong studio
 Adaptive music for web games. MIT licence.
 
 Font: IBM VGA 9x16 from the Ultimate Oldschool PC Font Pack by VileR (int10h.org), CC BY-SA 4.0.`
+const TIMING_HELP = `BPM: how fast the music is, in beats per minute. Tap your foot to it and count for a minute.
+
+Beats per bar: how many beats until it feels like starting over. Nearly always 4; a waltz has 3.
+
+Loop length in bars: how long the music goes on before it repeats. Often 4, 8 or 16.
+
+Files from one song usually share all of these. If you don't know the BPM, Find BPM suggests some from how long they are.`
+/** The most tempos to choose from. */
+const GUESSES = 5
 const MODES: ListItem[] = [
   { id: 'layers', label: 'adds a layer' },
   { id: 'loops', label: 'switches the loop' },
@@ -126,27 +138,48 @@ interface StemRowProps {
   live: LiveStem | undefined
   playing: boolean
   roomy: boolean
+  loading: boolean
   onChange(part: Partial<BenchStem>): void
   onRemove(): void
+  onEdit(): void
+  onEffects(): void
+  onSave(): void
 }
 
 /** One row, or two where there is no room for that. */
-function StemRow({ stem, places, live, playing, roomy, onChange, onRemove }: StemRowProps) {
+function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemove, onEdit, onEffects, onSave }: StemRowProps) {
+  const [menu, setMenu] = useState(false)
+  const opener = useRef<UiNode>(null)
+  const items = useMemo<ListItem[]>(
+    () => [
+      ...(stem.pattern ? [{ id: 'notes', label: 'Notes...' }, { id: 'save', label: 'Save as ogg', disabled: loading }] : []),
+      { id: 'effects', label: 'Effects...', glyph: stem.echo > 0 || stem.reverb > 0 ? '✓' : ' ' },
+    ],
+    [stem.pattern, stem.echo, stem.reverb, loading],
+  )
+  const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, save: onSave }
   const plays = <Dropdown width={13} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
   const volume = (
-    <Slider width={24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(next) => onChange({ volume: next })} />
+    <Slider width={roomy ? 18 : 24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(next) => onChange({ volume: next })} />
   )
   const meter = <Meter level={playing ? (live?.level ?? 0) : 0} />
   const state = <Label width={18}>{status(live, playing)}</Label>
-  const remove = <Button onClick={onRemove}> x </Button>
+  const edit = (
+    <>
+      <Button ref={opener} onClick={() => setMenu(true)}>Edit</Button>
+      <Menu open={menu} anchor={opener} items={items} onSelect={(id) => actions[id]?.()} onClose={() => setMenu(false)} />
+    </>
+  )
+  const remove = <Button onClick={onRemove}>x</Button>
   if (roomy) {
     return (
-      <Row gap={2}>
+      <Row gap={1}>
         <Label width={20}>{stem.name}</Label>
         {plays}
         {volume}
         {meter}
         {state}
+        {edit}
         {remove}
       </Row>
     )
@@ -156,7 +189,7 @@ function StemRow({ stem, places, live, playing, roomy, onChange, onRemove }: Ste
       <Row gap={2}>
         <Label width={24}>{stem.name}</Label>
         {plays}
-        <Label width={10}> </Label>
+        {edit}
         {remove}
       </Row>
       <Row gap={2}>
@@ -191,8 +224,18 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const [about, setAbout] = useState(false)
   const [themes, setThemes] = useState(false)
   const [credits, setCredits] = useState(false)
-  const { loading } = bench
+  const [timing, setTiming] = useState(false)
+  const [finding, setFinding] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const [effects, setEffects] = useState<string | null>(null)
+  const { loading, edited } = bench
   const empty = stems.length === 0
+  // Loops made here fit any tempo, so they say nothing about it.
+  const files = useMemo(() => stems.filter((stem) => !stem.pattern), [stems])
+  const guesses = useMemo(
+    () => (finding ? guessGrids(files.map(({ duration }) => duration), beatsPerBar).slice(0, GUESSES) : []),
+    [finding, files, beatsPerBar],
+  )
 
   const menus: BarMenu[] = [
     {
@@ -204,7 +247,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         { id: 'export', label: 'Export settings', disabled: loading || empty },
         { id: 'line', separator: true },
         { id: 'add', label: 'Add audio files...', disabled: loading },
-        { id: 'demo', label: 'Add demo tones', disabled: loading },
+        { id: 'loop', label: 'New loop...', hint: 'N', disabled: loading },
+        { id: 'demo', label: 'Add demo loops', disabled: loading },
       ],
     },
     {
@@ -234,6 +278,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       title: 'Help',
       items: [
         { id: 'tour', label: 'Take the tour' },
+        { id: 'timing', label: 'BPM, beats and bars' },
         { id: 'line', separator: true },
         { id: 'about', label: 'About' },
       ],
@@ -245,6 +290,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     save: bench.save,
     export: bench.exportSettings,
     add: bench.pickFiles,
+    loop: () => setPicking(true),
     demo: bench.addDemo,
     play: live.playing ? bench.stop : bench.play,
     reset: bench.reset,
@@ -253,6 +299,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     themes: () => setThemes(true),
     ...Object.fromEntries(FONT_SIZES.map((size) => [`size-${size}`, () => onFontSize(size)])),
     'tour-start': () => tour.setHidden(!tour.hidden),
+    timing: () => setTiming(true),
     about: () => setAbout(true),
   }
   const run = (id: string) => commands[id]?.()
@@ -261,6 +308,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   useShortcut('Ctrl+S', () => {
     if (!loading && !empty) bench.save()
   })
+
+  useShortcut('n', () => setPicking(true), { enabled: !loading && !edited })
 
   const volumeSlider = (
     <Row gap={2}>
@@ -277,7 +326,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const stemRows = (
     <>
       {empty && (
-        <Text>{loading ? 'Loading...' : 'Drop audio files or a saved project here, or use the File menu. Nothing is uploaded.'}</Text>
+        <Text>{loading ? 'Loading...' : 'Drop audio files or a saved project here, or use the File menu. No files? Press N to make a loop. Nothing is uploaded.'}</Text>
       )}
       {stems.map((stem) => (
         <StemRow
@@ -288,7 +337,11 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           playing={live.playing}
           roomy={roomy}
           onChange={(part) => bench.changeStem(stem.id, part)}
+          loading={loading}
           onRemove={() => bench.removeStem(stem.id)}
+          onEdit={() => bench.edit(stem.id)}
+          onEffects={() => setEffects(stem.id)}
+          onSave={() => bench.saveLoop(stem.id)}
         />
       ))}
     </>
@@ -330,6 +383,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
             label={roomy ? 'Loop length in bars' : 'Loop in bars'} value={bars} min={1} max={999} whole disabled={mode === 'loops'}
             onChange={(next) => bench.change({ bars: next })}
           />
+          <Button disabled={files.length === 0} onClick={() => setFinding(true)}>{roomy ? ' Find BPM... ' : ' Find '}</Button>
         </Row>
         <Beats live={live} beatsPerBar={beatsPerBar} bars={live.playing ? live.bars : bars} />
       </Panel>
@@ -370,10 +424,23 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     </>
   )
 
+  const editor = edited?.pattern && (
+    <LoopEditor
+      key={edited.id} bench={bench.bench} stem={edited} pattern={edited.pattern} playing={live.playing} loading={loading}
+      withOthers={bench.withOthers} onWithOthers={bench.setWithOthers}
+      onChange={(pattern) => bench.changePattern(edited.id, pattern)}
+      onRename={(next) => bench.changeStem(edited.id, { name: next })}
+      onPlay={live.playing ? bench.stop : bench.play}
+      onSave={() => bench.saveLoop(edited.id)}
+      onDone={() => bench.edit(null)}
+      onTry={bench.tryNote}
+    />
+  )
+
   return (
     <Column width="fill" height="fill" align="stretch">
       <MenuBar menus={menus} onSelect={run} status={`${name || 'No name'}${bench.unsaved ? ' (not saved)' : ''}`} />
-      {roomy ? panels : <Scroll><Column width="fill" align="stretch">{panels}</Column></Scroll>}
+      {roomy && !editor ? panels : <Scroll><Column width="fill" align="stretch">{editor ?? panels}</Column></Scroll>}
       <Tour tour={tour} />
       <Dialog
         open={bench.waiting !== null}
@@ -393,6 +460,49 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           value={bench.bench.credits} onChange={(next) => bench.change({ credits: next })}
         />
       </Dialog>
+      <Dialog
+        open={finding} title="Find BPM" buttons={CLOSE}
+        onSelect={() => setFinding(false)} onClose={() => setFinding(false)}
+      >
+        <Text>
+          {guesses.length > 0
+            ? `At these, every file is a whole number of bars of ${beatsPerBar}. The likeliest is first, but only your ears can tell.`
+            : `No BPM makes every file a whole number of bars of ${beatsPerBar}. Try other beats per bar, or take out files that are not loops.`}
+        </Text>
+        {guesses.map((guess) => (
+          <Button
+            key={guess.bpm}
+            onClick={() => {
+              bench.change(guess)
+              setFinding(false)
+            }}
+          >
+            {` ${guess.bpm} BPM, ${guess.bars} ${guess.bars === 1 ? 'bar' : 'bars'}${guess.bpm === bpm ? ' (now)' : ''} `}
+          </Button>
+        ))}
+      </Dialog>
+      <Dialog open={picking} title="New loop" buttons={CLOSE} gap={0} onSelect={() => setPicking(false)} onClose={() => setPicking(false)}>
+        <Text>What is it to sound like? You can change that later.</Text>
+        {PRESETS.map((preset) => (
+          <Button
+            key={preset.id}
+            onClick={() => {
+              setPicking(false)
+              bench.newLoop(preset)
+            }}
+          >
+            {preset.name}
+          </Button>
+        ))}
+      </Dialog>
+      <EffectsDialog
+        bench={bench.bench} stem={stems.find((stem) => stem.id === effects)}
+        onStem={(part) => effects !== null && bench.changeStem(effects, part)} onBench={bench.change} onClose={() => setEffects(null)}
+      />
+      <Dialog
+        open={timing} title="BPM, beats and bars" message={TIMING_HELP} buttons={CLOSE}
+        onSelect={() => setTiming(false)} onClose={() => setTiming(false)}
+      />
       <ThemesDialog open={themes} onClose={() => setThemes(false)} colours={colours} />
       <Dialog
         open={about} title="About" message={ABOUT} buttons={CLOSE}

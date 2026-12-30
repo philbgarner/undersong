@@ -2,8 +2,14 @@ import { QUANTIZE, type Cue } from './types.ts'
 
 export const BPM_MIN = 20
 export const BPM_MAX = 400
+export const ECHO_BEATS = { min: 0.125, max: 4 }
+/** With more, the repeats would hardly end. */
+export const ECHO_REPEAT_MAX = 0.8
+export const REVERB_SECONDS = { min: 0.2, max: 8 }
 
 const isVolume = (value: number) => Number.isFinite(value) && value >= 0
+const isAmount = (value: number | undefined) => value === undefined || (value >= 0 && value <= 1)
+const isWithin = (value: number, { min, max }: { min: number; max: number }) => value >= min && value <= max
 const isCount = (value: number) => Number.isInteger(value) && value >= 1
 
 /** What is wrong with a cue, in words. Empty when it can be played. */
@@ -25,6 +31,13 @@ export function validateCue(cue: Cue): string[] {
   check(cue.bpm >= BPM_MIN && cue.bpm <= BPM_MAX, `The BPM must be from ${BPM_MIN} to ${BPM_MAX}`)
   check(isCount(cue.beatsPerBar), 'The beats per bar must be a whole number from 1')
   check(isCount(cue.bars), 'The length in bars must be a whole number from 1')
+  if (cue.echo) {
+    check(isWithin(cue.echo.beats, ECHO_BEATS), `The echo must take from ${ECHO_BEATS.min} to ${ECHO_BEATS.max} beats`)
+    check(isWithin(cue.echo.repeat, { min: 0, max: ECHO_REPEAT_MAX }), `The repeat of the echo must be from 0 to ${ECHO_REPEAT_MAX}`)
+  }
+  if (cue.reverb) {
+    check(isWithin(cue.reverb.seconds, REVERB_SECONDS), `The reverb must take from ${REVERB_SECONDS.min} to ${REVERB_SECONDS.max} seconds`)
+  }
   const stems = unique('stem', cue.stems)
   const states = unique('state', cue.states)
   const sections = unique('section', cue.sections ?? [])
@@ -37,6 +50,8 @@ export function validateCue(cue: Cue): string[] {
   }
   for (const stem of cue.stems) {
     check(isVolume(stem.volume), `The volume of stem "${stem.name}" must be 0 or more`)
+    check(isAmount(stem.echo), `The echo of stem "${stem.name}" must be from 0 to 1`)
+    check(isAmount(stem.reverb), `The reverb of stem "${stem.name}" must be from 0 to 1`)
     inSection(`Stem "${stem.name}"`, stem.section)
   }
   for (const state of cue.states) {

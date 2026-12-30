@@ -1,7 +1,8 @@
+import { DEFAULT_ECHO, DEFAULT_REVERB, echoDamping, echoRepeats, reverbImpulse } from '../effects/effects.ts'
 import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, resolveSection, type Direction } from '../model/director.ts'
 import type { Cue, Rule, Stem } from '../model/types.ts'
 import { validateCue } from '../model/validate.ts'
-import { barStart, fitLength, nextBoundary, positionAt, type Position } from './clock.ts'
+import { barStart, beatSeconds, fitLength, nextBoundary, positionAt, type Position } from './clock.ts'
 import { automation, laneDone, laneTarget, laneValue, retarget, settle, steadyLane, type Lane, type Pending } from './lane.ts'
 
 /** From start() to the first sound, so that every stem is ready by then. */
@@ -14,6 +15,9 @@ const MIN_FADE = 0.01
 const SMOOTHING = 0.005
 /** The fade after an edit of the cue. */
 const EDIT_FADE = 0.05
+
+type EffectKind = 'echo' | 'reverb'
+const EFFECTS: readonly EffectKind[] = ['echo', 'reverb']
 
 /** A URL, the bytes of an audio file, or audio that is already decoded. */
 export type AudioInput = string | URL | Blob | ArrayBuffer | AudioBuffer
@@ -105,6 +109,16 @@ interface Voice {
   fader: GainNode
   /** The stem's own volume. */
   trim: GainNode
+  /** How much of it goes into each effect it uses. */
+  sends: Map<EffectKind, GainNode>
+}
+
+/** An effect that stems share. It comes after every fade, so what it still repeats dies away by itself. */
+interface Effect {
+  entry: GainNode
+  out: GainNode
+  /** What it was built for. */
+  settings: string
 }
 
 /** Stems that started together: those of one section, or those that belong to none. */
@@ -116,6 +130,8 @@ interface Part {
   begin: number
   gain: GainNode
   lane: Lane
+  /** Into the effects, with the same lane. */
+  sends: Map<EffectKind, GainNode>
   voices: Map<string, Voice>
 }
 
@@ -145,6 +161,8 @@ export function createEngine(options: EngineOptions = {}): Engine {
   let cue: Cue | null = null
   let direction: Direction = NO_DIRECTION
   let playback: Playback | null = null
+  /** Only those that a stem uses, and only while the music plays. */
+  let effects = new Map<EffectKind, Effect>()
   let disposed = false
 
   const now = () => context.currentTime
@@ -172,13 +190,119 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return [base, current, change?.part, ...ending].filter((part) => part !== null && part !== undefined)
   }
 
+  /** Runs in the context's own time, once everything until then has been played. */
+  function after(time: number, run: () => void) {
+    const silence = context.createBufferSource()
+    silence.buffer = context.createBuffer(1, 1, context.sampleRate)
+    silence.loop = true
+    silence.connect(master)
+    silence.onended = () => {
+      silence.disconnect()
+      run()
+    }
+    silence.start(now())
+    silence.stop(time)
+  }
+
+  const effectSettings = (playing: Cue, kind: EffectKind) =>
+    kind === 'echo' ? JSON.stringify([playing.echo ?? DEFAULT_ECHO, playing.bpm]) : JSON.stringify(playing.reverb ?? DEFAULT_REVERB)
+
+  /** Puts the effect itself between its entry and a new way out. */
+  function buildEffect(playing: Cue, kind: EffectKind, entry: GainNode): Effect {
+    const out = context.createGain()
+    out.connect(master)
+    if (kind === 'echo') {
+      const { beats, repeat } = playing.echo ?? DEFAULT_ECHO
+      const seconds = beats * beatSeconds(playing)
+      const keep = echoDamping(context.sampleRate)
+      // One delay after the other, and not one that feeds itself: browsers may add a little to every round of that.
+      let from: AudioNode = entry
+      for (let n = echoRepeats(repeat); n > 0; n--) {
+        const delay = context.createDelay(seconds + 1)
+        delay.delayTime.value = seconds
+        from.connect(delay).connect(out)
+        if (n === 1) break
+        const next = context.createGain()
+        next.gain.value = repeat
+        delay.connect(context.createIIRFilter([1 - keep], [1, -keep])).connect(next)
+        from = next
+      }
+    } else {
+      const [left, right] = reverbImpulse(context.sampleRate, (playing.reverb ?? DEFAULT_REVERB).seconds)
+      const impulse = context.createBuffer(2, left.length, context.sampleRate)
+      impulse.getChannelData(0).set(left)
+      impulse.getChannelData(1).set(right)
+      const room = context.createConvolver()
+      room.normalize = false
+      room.buffer = impulse
+      entry.connect(room).connect(out)
+    }
+    return { entry, out, settings: effectSettings(playing, kind) }
+  }
+
+  function endEffect({ out }: Effect) {
+    const time = now()
+    out.gain.setValueAtTime(1, time)
+    out.gain.setTargetAtTime(0, time, SMOOTHING)
+    after(time + SMOOTHING * 7, () => out.disconnect())
+  }
+
+  function effectEntry(playing: Cue, kind: EffectKind): GainNode {
+    const known = effects.get(kind)
+    if (known) return known.entry
+    const entry = context.createGain()
+    if (kind === 'reverb') {
+      // A room hears one sound, and gives back two sides.
+      entry.channelCount = 1
+      entry.channelCountMode = 'explicit'
+    }
+    effects.set(kind, buildEffect(playing, kind, entry))
+    return entry
+  }
+
+  /** After an edit: effects with other settings are built anew. */
+  function syncEffects(playing: Cue) {
+    for (const [kind, effect] of effects) {
+      if (effect.settings === effectSettings(playing, kind)) continue
+      effect.entry.disconnect()
+      endEffect(effect)
+      effects.set(kind, buildEffect(playing, kind, effect.entry))
+    }
+  }
+
+  /** Gives a voice as much of each effect as its stem asks for. */
+  function syncSends(playing: Cue, stem: Stem, part: Part, voice: Voice, isNew: boolean) {
+    for (const kind of EFFECTS) {
+      const amount = stem[kind] ?? 0
+      let send = voice.sends.get(kind)
+      if (!send) {
+        if (amount === 0) continue
+        let bus = part.sends.get(kind)
+        if (!bus) {
+          bus = context.createGain()
+          bus.connect(effectEntry(playing, kind))
+          applyLane(bus, part.lane, now())
+          part.sends.set(kind, bus)
+        }
+        send = context.createGain()
+        send.gain.value = isNew ? amount : 0
+        voice.trim.connect(send).connect(bus)
+        voice.sends.set(kind, send)
+      }
+      if (!isNew) send.gain.setTargetAtTime(amount, now(), SMOOTHING)
+    }
+  }
+
   /** A buffer that is at least as long as its loop: a loop end past the end of the audio would be ignored, and the stem would drift. */
   function atLeast(buffer: AudioBuffer, seconds: number): AudioBuffer {
     const frames = Math.ceil(seconds * buffer.sampleRate - 1e-3)
     if (buffer.length >= frames) return buffer
     const padded = context.createBuffer(buffer.numberOfChannels, frames, buffer.sampleRate)
     for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
-      padded.copyToChannel(buffer.getChannelData(channel), channel)
+      const data = buffer.getChannelData(channel)
+      padded.copyToChannel(data, channel)
+      // One sample less comes from rounding, not from a gap in the music.
+      if (frames - buffer.length === 1) padded.copyToChannel(data.slice(0, 1), channel, buffer.length)
     }
     return padded
   }
@@ -200,7 +324,9 @@ export function createEngine(options: EngineOptions = {}): Engine {
     const time = now()
     const at = Math.max(part.begin, toFrame(time + LEAD))
     source.start(at, Math.max(0, toFrame((at - part.origin) % seconds)))
-    part.voices.set(stem.id, { assetId: stem.assetId, source, fader, trim })
+    const voice: Voice = { assetId: stem.assetId, source, fader, trim, sends: new Map() }
+    part.voices.set(stem.id, voice)
+    syncSends(playing, stem, part, voice, true)
     if (at === part.begin) trim.gain.value = stem.volume
     else {
       trim.gain.setValueAtTime(0, time)
@@ -212,7 +338,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
   function openPart(playing: Cue, section: string | null, origin: number, at: number, lane: Lane): Part {
     const gain = context.createGain()
     gain.connect(master)
-    const part: Part = { section, origin, begin: toFrame(at), gain, lane, voices: new Map() }
+    const part: Part = { section, origin, begin: toFrame(at), gain, lane, sends: new Map(), voices: new Map() }
     applyLane(gain, lane, now())
     for (const stem of playing.stems) if ((stem.section ?? null) === section) startVoice(playing, stem, part)
     return part
@@ -227,18 +353,24 @@ export function createEngine(options: EngineOptions = {}): Engine {
     const { gain } = voice.trim
     gain.cancelScheduledValues(time)
     gain.setTargetAtTime(0, time, SMOOTHING)
-    voice.source.onended = () => voice.trim.disconnect()
+    voice.source.onended = () => {
+      voice.trim.disconnect()
+      for (const send of voice.sends.values()) send.disconnect()
+    }
     voice.source.stop(time + SMOOTHING * 7)
   }
 
   /** Ends a part that can't be heard, because it has faded out or never began. */
   function dropPart(part: Part) {
     part.gain.disconnect()
+    for (const send of part.sends.values()) send.disconnect()
     for (const { source } of part.voices.values()) source.stop()
   }
 
   function stopParts() {
     for (const part of allParts()) for (const id of [...part.voices.keys()]) stopVoice(part, id)
+    for (const effect of effects.values()) endEffect(effect)
+    effects = new Map()
   }
 
   /** Makes the section change the current one once its time has come, and clears away what has faded out. */
@@ -257,7 +389,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
 
   function fadePart(part: Part, to: number, time: number, at: number, fade: number) {
     part.lane = retarget(part.lane, to, time, at, fade)
-    applyLane(part.gain, part.lane, time)
+    for (const gain of [part.gain, ...part.sends.values()]) applyLane(gain, part.lane, time)
   }
 
   /** Goes to another section at the time `at`, instead of any change still waiting. */
@@ -291,12 +423,16 @@ export function createEngine(options: EngineOptions = {}): Engine {
   /** Starts the voices that are missing, and gives all of them their stem's volume. */
   function syncVoices() {
     if (!cue) return
+    syncEffects(cue)
     for (const part of allParts()) {
       for (const stem of cue.stems) {
         if ((stem.section ?? null) !== part.section) continue
         const voice = part.voices.get(stem.id)
         if (!voice) startVoice(cue, stem, part)
-        else voice.trim.gain.setTargetAtTime(stem.volume, now(), SMOOTHING)
+        else {
+          voice.trim.gain.setTargetAtTime(stem.volume, now(), SMOOTHING)
+          syncSends(cue, stem, part, voice, false)
+        }
       }
     }
   }

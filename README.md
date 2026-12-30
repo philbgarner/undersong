@@ -54,6 +54,32 @@ cue = addState(cue, { id: 'base', name: 'Base', section: 'calm' })
   mid-bar, as far into its first bar as the music is, so the beat goes on.
 - `fade` is a crossfade here. Keep it short, about 0.02: the first beat of the new section is under it.
 
+## Echo and reverb
+
+```ts
+cue = updateStem(cue, 'flute', { echo: 0.3, reverb: 0.5 })                 // how much of it goes in, from 0 to 1
+cue = { ...cue, echo: { beats: 0.75, repeat: 0.4 }, reverb: { seconds: 3 } } // the same for every stem of the cue
+```
+
+Both come after the fades, so they ring on when a stem or a section goes. A cue whose stems use none costs nothing extra.
+
+## Making loops
+
+`undersong/synth` turns notes into a loop. It is an entry of its own, as a game that only plays music doesn't need it.
+
+```ts
+import { createPattern, encodeLoop, OPUS_RATE, PRESETS, putNote, renderPattern } from 'undersong/synth'
+
+let pattern = createPattern(PRESETS.find(({ id }) => id === 'pluck'), { bars: 2 })
+pattern = putNote(pattern, { step: 0, length: 4, pitch: 69, volume: 1 })   // a MIDI note number; 4 steps are a beat
+const sound = renderPattern(pattern, { bpm: 120, beatsPerBar: 4 }, OPUS_RATE) // two channels of samples
+const file = await encodeLoop(sound)                                        // an ogg file
+```
+
+- What rings on past the end is at the start of the loop, so it repeats without a seam. The ogg file keeps that.
+- `encodeLoop` uses the browser's own Opus encoder. Where `canEncodeOgg()` says no, there is `wavFile`.
+- In a project, an asset can have the `pattern` it was made from, so that it can be edited again. A game doesn't need to look at it.
+
 ## Projects
 
 A project is one or more cues and the sounds they use. It can be written in two ways, with the same content:
@@ -80,7 +106,7 @@ engine.setCue(settings.cues[0])
 ## Audio
 
 - Stems are looped over whole bars, so their length should be a whole number of bars. A few milliseconds more or less are put right.
-  `fitLength` tells how far off a file is.
+  `fitLength` tells how far off a file is, and `guessGrids` at which BPMs a set of files fits.
 - Stems may differ in length: a 2-bar loop repeats under a 32-bar one.
 - Audio is kept decoded, at about 21 MB per minute of stereo. A phrase that repeats four times in its file is better cut to one.
 - Stems add up. Together they shouldn't go over full volume; the engine's own volume is 0.8 by default.
@@ -90,6 +116,7 @@ engine.setCue(settings.cues[0])
 Try it at <https://philbgarner.github.io/undersong/>.
 
 A test bench: drop files in, choose which area each one plays in, and press the area buttons as a game would send events.
+Without files, make loops there: pick a sound and click notes into a grid.
 
 ```bash
 npm install
@@ -97,7 +124,7 @@ npm run studio:install   # once
 npm run dev
 ```
 
-Files stay in the browser: nothing is uploaded. "Add demo tones" makes some if you have none.
+Files stay in the browser: nothing is uploaded. "Add demo loops" makes some if you have none.
 
 ## Commands
 

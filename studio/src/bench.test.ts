@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest'
 import { addRule, parseProject, serializeProject, validateCue } from '../../src/index.ts'
-import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, projectBench, type Bench, type Plays } from './bench.ts'
+import { createPattern } from '../../src/synth/index.ts'
+import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, withDurations, type Bench, type Plays } from './bench.ts'
 
 it('makes a cue that can be played', () => {
   expect(validateCue(benchCue(EMPTY_BENCH))).toEqual([])
-  const stems = ['a', 'b'].map((id, index) => ({ id, name: id, duration: 8 * (index + 1), volume: 1, plays: defaultPlays(index) }))
+  const stems = ['a', 'b'].map((id, index) => ({ id, name: id, duration: 8 * (index + 1), volume: 1, plays: defaultPlays(index), echo: 0, reverb: 0 }))
   const cue = benchCue({ ...EMPTY_BENCH, stems })
   expect(validateCue(cue)).toEqual([])
   expect(cue.states.slice(0, 3).map((state) => state.mix)).toEqual([{ a: 1 }, { b: 1 }, {}])
@@ -16,11 +17,11 @@ it('makes a cue that can be played', () => {
 
 it('comes back from a saved project as it was', () => {
   const stems = (['always', '1', 'never', '3', '1'] as Plays[]).map((plays, i) => ({
-    id: `s${i}`, name: 'same.ogg', duration: 8 * (i + 1), volume: 0.5, plays,
+    id: `s${i}`, name: 'same.ogg', duration: 8 * (i + 1), volume: 0.5, plays, echo: i / 10, reverb: i === 2 ? 1 : 0,
   }))
   const durations = new Map(stems.map(({ id, duration }) => [id, duration]))
   const layers: Bench = { ...EMPTY_BENCH, name: 'Crypt', credits: 'By me\n', bpm: 90, beatsPerBar: 3, bars: 7, quantize: 'loop', fade: 1.25, stems }
-  for (const bench of [layers, { ...layers, mode: 'loops' as const, fade: 0.02 }]) {
+  for (const bench of [layers, { ...layers, mode: 'loops' as const, fade: 0.02, echo: { beats: 1, repeat: 0.5 }, reverb: { seconds: 3 } }]) {
     const back = projectBench(parseProject(serializeProject(benchProject(bench))), durations)
     const sorted = [...back.stems].sort((a, b) => (a.id < b.id ? -1 : 1))
     expect({ ...back, stems: sorted }).toEqual(bench)
@@ -31,7 +32,7 @@ it('comes back from a saved project as it was', () => {
 })
 
 it('has as many areas as asked for, also where nothing plays', () => {
-  const stems = (['always', '12', '2'] as Plays[]).map((plays, i) => ({ id: `s${i}`, name: `${i}.ogg`, duration: 8, volume: 1, plays }))
+  const stems = (['always', '12', '2'] as Plays[]).map((plays, i) => ({ id: `s${i}`, name: `${i}.ogg`, duration: 8, volume: 1, plays, echo: 0, reverb: 0 }))
   expect([areasFor(stems, 4), areasFor(stems, 15), areasFor([], 0)]).toEqual([12, 15, 0])
   for (const mode of ['layers', 'loops'] as const) {
     for (const areas of [12, 15]) {
@@ -49,4 +50,22 @@ it('has as many areas as asked for, also where nothing plays', () => {
 it('takes only audio, in the order of the numbers in the names', () => {
   const files = ['10x.ogg', '2bass.OGG', '1drums.ogg', 'notes.txt'].map((name) => new File([], name))
   expect(audioFiles(files).map(({ name }) => name)).toEqual(['1drums.ogg', '2bass.OGG', '10x.ogg'])
+})
+
+it('keeps the notes of loops, and names their files', () => {
+  const pattern = createPattern()
+  const loop = { id: 'a', name: 'Kit', duration: 8, volume: 1, plays: 'always' as const, echo: 0, reverb: 0, pattern }
+  const bench: Bench = { ...EMPTY_BENCH, stems: [loop] }
+  const project = parseProject(serializeProject(benchProject(bench, new Map([['a', '.ogg']]))))
+  expect(project.assets[0]!.file).toBe('Kit.ogg')
+  expect(projectBench(project, new Map([['a', 8]]))).toEqual({ ...bench, name: bench.name })
+  expect(withDurations({ ...bench, bpm: 60 }).stems[0]!.duration).toBe(16)
+})
+
+it('plays the loop that is edited, with those heard along with it or alone', () => {
+  const stems = (['always', '1', '1', '2'] as Plays[]).map((plays, i) => ({ id: `s${i}`, name: 's', duration: 8, volume: 1, plays, echo: 0, reverb: 0 }))
+  const places = (mode: Bench['mode'], others: boolean) => editingBench({ ...EMPTY_BENCH, mode, stems }, 's1', others).stems.map(({ plays }) => plays)
+  expect(places('layers', true)).toEqual(['always', 'always', '1', '2'])
+  expect(places('layers', false)).toEqual(['never', 'always', 'never', 'never'])
+  expect(places('loops', true)).toEqual(['never', 'always', 'always', 'never'])
 })

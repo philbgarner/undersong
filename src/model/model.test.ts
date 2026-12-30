@@ -80,3 +80,9 @@ it('sections: the first active state that names one decides, and its stems are h
   expect(validateCue(without)).toEqual([])
   expect(without.stems.map(({ id }) => id)).toEqual(['a', 'b'])
 })
+
+it('checks the effects', () => {
+  const stems = cue.stems.map((stem) => ({ ...stem, echo: 1.5, reverb: -1 }))
+  const bad = { ...cue, stems, echo: { beats: 0, repeat: 1 }, reverb: { seconds: NaN } }
+  expect(validateCue(bad)).toHaveLength(3 + 2 * stems.length)
+})

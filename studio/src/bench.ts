@@ -1,8 +1,9 @@
 // The bench is simpler than a cue: every stem plays always, never, or while the player is in one area. An area either
 // adds its stems to the others, or its stems take the place of what played.
+import { patternSeconds, type Pattern } from '../../src/synth/index.ts'
 import {
-  addRule, addSection, addState, addStem, createCue, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
-  type Project, type Quantize,
+  addRule, addSection, addState, addStem, createCue, DEFAULT_ECHO, DEFAULT_REVERB, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
+  type Echo, type Project, type Quantize, type Reverb, type Stem,
 } from '../../src/index.ts'
 
 /** Its number, from "1". A game's areas go by it, so it never changes. */
@@ -20,6 +21,11 @@ export interface BenchStem {
   duration: number
   volume: number
   plays: Plays
+  /** How much of it goes into the echo and the reverb, from 0 to 1. */
+  echo: number
+  reverb: number
+  /** The notes of a loop that was made here. */
+  pattern?: Pattern
 }
 
 export type Mode = 'layers' | 'loops'
@@ -37,6 +43,8 @@ export interface Bench {
   fade: number
   /** How many areas there are. */
   areas: number
+  echo: Echo
+  reverb: Reverb
   stems: readonly BenchStem[]
 }
 
@@ -44,7 +52,8 @@ export interface Bench {
 export const MODE_FADE: Readonly<Record<Mode, number>> = { layers: 0.5, loops: 0.02 }
 
 export const EMPTY_BENCH: Bench = {
-  name: 'My music', credits: '', mode: 'layers', bpm: 120, beatsPerBar: 4, bars: 4, quantize: 'bar', fade: MODE_FADE.layers, areas: 4, stems: [],
+  name: 'My music', credits: '', mode: 'layers', bpm: 120, beatsPerBar: 4, bars: 4, quantize: 'bar', fade: MODE_FADE.layers, areas: 4,
+  echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB, stems: [],
 }
 
 /** The first stem always plays, and every next one gets the next area. */
@@ -56,9 +65,44 @@ export const areasFor = (stems: readonly Pick<BenchStem, 'plays'>[], least: numb
 
 const areaId = (area: Area) => `area-${area}`
 
+const isDefault = <T extends object>(value: T, standard: T) => JSON.stringify(value) === JSON.stringify(standard)
+
 export function benchCue(bench: Bench): Cue {
-  return bench.mode === 'loops' ? loopsCue(bench) : layersCue(bench)
+  const { echo, reverb } = bench
+  return {
+    ...(bench.mode === 'loops' ? loopsCue(bench) : layersCue(bench)),
+    ...(isDefault(echo, DEFAULT_ECHO) ? {} : { echo }),
+    ...(isDefault(reverb, DEFAULT_REVERB) ? {} : { reverb }),
+  }
 }
+
+const cueStem = ({ id, name, volume, echo, reverb }: BenchStem, section?: string): Stem => ({
+  id, name, volume, assetId: id,
+  ...(section === undefined ? {} : { section }),
+  ...(echo > 0 ? { echo } : {}),
+  ...(reverb > 0 ? { reverb } : {}),
+})
+
+/** The bench as it is heard while one loop is edited: that loop always plays, with what is heard along with it, or alone. */
+export function editingBench(bench: Bench, id: string, withOthers: boolean): Bench {
+  const place = bench.stems.find((stem) => stem.id === id)?.plays
+  const others = (plays: Plays): Plays => {
+    if (!withOthers) return 'never'
+    // Loops that take each other's place are never heard together, only those of one place.
+    if (bench.mode === 'loops') return plays === place && plays !== 'never' ? 'always' : 'never'
+    return plays
+  }
+  return { ...bench, mode: 'layers', stems: bench.stems.map((stem) => ({ ...stem, plays: stem.id === id ? 'always' : others(stem.plays) })) }
+}
+
+/** The bench at another tempo or with other notes: the loops made here are as long as their bars then. */
+export const withDurations = (bench: Bench): Bench => ({
+  ...bench,
+  stems: bench.stems.map((stem) => {
+    const duration = stem.pattern ? patternSeconds(stem.pattern, bench) : stem.duration
+    return duration === stem.duration ? stem : { ...stem, duration }
+  }),
+})
 
 /** Every place is a section, with the stems that play there. An area without stems changes nothing. */
 function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
@@ -70,20 +114,20 @@ function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Benc
     if (own.length > 0) {
       const length = Math.max(...own.map((stem) => fitLength({ bpm, beatsPerBar }, stem.duration).bars))
       cue = addSection(cue, { id, name, bars: length })
-      for (const stem of own) cue = addStem(cue, { id: stem.id, name: stem.name, volume: stem.volume, assetId: stem.id, section: id })
+      for (const stem of own) cue = addStem(cue, cueStem(stem, id))
     }
     cue = addState(cue, { id, name, ...(own.length > 0 ? { section: id } : {}) })
     if (plays !== 'always') cue = addRule(cue, { on: 'enter', off: 'leave', target: plays, state: id, quantize, fade })
   }
   // Silent, but still shown.
-  for (const { id, name, volume, plays } of stems) if (plays === 'never') cue = addStem(cue, { id, name, volume, assetId: id })
+  for (const stem of stems) if (stem.plays === 'never') cue = addStem(cue, cueStem(stem))
   return { ...cue, initial: 'always' }
 }
 
 function layersCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
   const mixOf = (plays: Plays) => Object.fromEntries(stems.filter((stem) => stem.plays === plays).map(({ id }) => [id, 1]))
   let cue = createCue({ id: 'bench', name: 'Bench', bpm, beatsPerBar, bars })
-  for (const { id, name, volume } of stems) cue = addStem(cue, { id, name, volume, assetId: id })
+  for (const stem of stems) cue = addStem(cue, cueStem(stem))
   cue = { ...addState(cue, { id: 'always', name: 'Always', mix: mixOf('always') }), initial: 'always' }
   for (const area of areaList(areas)) {
     cue = addState(cue, { id: areaId(area), name: `Area ${area}`, mix: mixOf(area) })
@@ -92,13 +136,13 @@ function layersCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Ben
   return cue
 }
 
-/** The bench as it is saved. */
-export function benchProject(bench: Bench): Project {
+/** The bench as it is saved. `endings` has what comes after the name of a loop that was made here, such as ".ogg", by its id. */
+export function benchProject(bench: Bench, endings: ReadonlyMap<string, string> = new Map()): Project {
   const files: string[] = []
-  const assets = bench.stems.map(({ id, name }) => {
-    const file = uniqueFileName(name, files)
+  const assets = bench.stems.map(({ id, name, pattern }) => {
+    const file = uniqueFileName(name + (endings.get(id) ?? ''), files)
     files.push(file)
-    return { id, file }
+    return { id, file, ...(pattern ? { pattern } : {}) }
   })
   const cue = { ...benchCue(bench), id: uniqueId(bench.name, []), name: bench.name }
   return { assets, cues: [cue], ...(bench.credits.trim() ? { credits: bench.credits } : {}) }
@@ -115,15 +159,22 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
     const place = mode === 'loops' ? section : cue.states.find((state) => Object.hasOwn(state.mix, stem))?.id
     return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? 'never')
   }
-  const stems = cue.stems.map(({ id, name, volume, section }) => ({
-    id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section),
-  }))
+  const stems = cue.stems.map(({ id, name, volume, section, echo = 0, reverb = 0 }): BenchStem => {
+    const pattern = project.assets.find((asset) => asset.id === id)?.pattern
+    return { id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section), echo, reverb, ...(pattern ? { pattern } : {}) }
+  })
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
-  const bench: Bench = { name, credits: project.credits ?? '', mode, bpm, beatsPerBar, bars, quantize, fade, areas, stems }
+  const bench: Bench = {
+    name, credits: project.credits ?? '', mode, bpm, beatsPerBar, bars, quantize, fade, areas, stems,
+    echo: cue.echo ?? DEFAULT_ECHO, reverb: cue.reverb ?? DEFAULT_REVERB,
+  }
   // Whatever got lost on the way would be lost for good at the next save.
   const inOrder = (one: Project) => {
     const [only] = parseProject(serializeProject(one)).cues
-    return JSON.stringify({ ...only, id: '', stems: [...(only?.stems ?? [])].sort((a, b) => (a.id < b.id ? -1 : 1)) })
+    const { echo = DEFAULT_ECHO, reverb = DEFAULT_REVERB, stems = [], ...rest } = only ?? {}
+    // What is left out is the same as the default written out.
+    const all = stems.map(({ echo: sent = 0, reverb: wet = 0, ...stem }) => ({ ...stem, sent, wet })).sort((a, b) => (a.id < b.id ? -1 : 1))
+    return JSON.stringify({ ...rest, id: '', echo, reverb, stems: all })
   }
   if (inOrder(benchProject(bench)) !== inOrder(project)) throw new Error('It has rules or states that the studio can\'t show yet')
   return bench

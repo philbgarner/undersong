@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { DEFAULT_ECHO, echoRepeats } from '../effects/effects.ts'
 import { addRule, addSection, addState, addStem, createCue, removeSection, updateStem } from '../model/ops.ts'
 import type { Cue } from '../model/types.ts'
 import { FakeContext } from '../testing/fakeContext.ts'
@@ -213,5 +214,26 @@ describe('sections', () => {
     at(4)
     expect(engine.snapshot()).toMatchObject({ section: null, nextSection: null })
     expect(stem('drums').value).toBe(1)
+  })
+})
+
+describe('effects', () => {
+  it('are made only for stems that use them, and once for all', () => {
+    engine.start()
+    expect(context.effects).toEqual([])
+    engine.setCue(updateStem(updateStem(areas(), 'drums', { reverb: 0.5 }), 'bass', { reverb: 0.2, echo: 0.3 }))
+    const made = context.effects.length
+    expect(context.effects.filter((kind) => kind === 'convolver')).toHaveLength(1)
+    expect(context.sources).toHaveLength(3)
+    engine.setCue(updateStem(areas(), 'drums', { reverb: 0.6 }))
+    expect(context.effects).toHaveLength(made)
+  })
+
+  it('are made anew for other settings', () => {
+    engine.setCue(updateStem(areas(), 'drums', { echo: 0.5 }))
+    engine.start()
+    engine.setCue({ ...updateStem(areas(), 'drums', { echo: 0.5 }), echo: { beats: 1, repeat: 0 } })
+    // The first echo, one delay for each repeat, and then one that doesn't repeat.
+    expect(context.effects).toHaveLength(echoRepeats(DEFAULT_ECHO.repeat) + 1)
   })
 })

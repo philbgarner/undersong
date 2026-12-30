@@ -34,6 +34,7 @@ export class FakeSource {
   connect<T>(node: T): T {
     return node
   }
+  disconnect() {}
   start(when: number, offset: number) {
     this.started = { when, offset }
   }
@@ -53,7 +54,7 @@ export class FakeBuffer {
   get duration() {
     return this.length / this.sampleRate
   }
-  getChannelData = () => new Float32Array(this.length)
+  getChannelData = (_channel?: number) => new Float32Array(this.length)
   copyToChannel() {}
 }
 
@@ -65,6 +66,17 @@ export class FakeContext {
   createGain() {
     return { gain: new FakeParam(), connect: <T>(node: T) => node, disconnect() {} }
   }
+  /** What was made of these, in order. */
+  readonly effects: ('delay' | 'convolver')[] = []
+  createDelay() {
+    this.effects.push('delay')
+    return { delayTime: new FakeParam(), connect: <T>(node: T) => node, disconnect() {} }
+  }
+  createConvolver() {
+    this.effects.push('convolver')
+    return { buffer: null, normalize: true, connect: <T>(node: T) => node, disconnect() {} }
+  }
+  createIIRFilter = () => ({ connect: <T>(node: T) => node, disconnect() {} })
   createBufferSource() {
     const source = new FakeSource()
     this.sources.push(source)

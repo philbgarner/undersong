@@ -1,0 +1,153 @@
+import { barSeconds } from '../engine/clock.ts'
+import type { Grid } from '../model/types.ts'
+import { INSTRUMENT_RANGES, PRESETS, type Preset, type Range } from './presets.ts'
+import { WAVES, type Instrument, type Note, type Pattern, type ScaleId } from './types.ts'
+
+// Editing a pattern. Every function returns a new one and leaves the old one alone.
+
+/** The semitones of each scale above its first note. */
+export const SCALES: Readonly<Record<ScaleId, readonly number[]>> = {
+  minor: [0, 2, 3, 5, 7, 8, 10],
+  major: [0, 2, 4, 5, 7, 9, 11],
+  'minor-pentatonic': [0, 3, 5, 7, 10],
+  'major-pentatonic': [0, 2, 4, 7, 9],
+  dorian: [0, 2, 3, 5, 7, 9, 10],
+  phrygian: [0, 1, 3, 5, 7, 8, 10],
+  'harmonic-minor': [0, 2, 3, 5, 7, 8, 11],
+}
+
+export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const
+export const PATTERN_BARS_MAX = 32
+export const STEPS_PER_BEAT = [1, 2, 3, 4, 6, 8] as const
+export const PITCH_MAX = 127
+const DRUMS_MAX = 16
+const NOTES_MAX = 10_000
+
+/** Such as "C4", which is the middle one. */
+export const pitchName = (pitch: number) => `${NOTE_NAMES[pitch % 12]}${Math.floor(pitch / 12) - 1}`
+
+export const isInScale = ({ root, scale }: Pick<Pattern, 'root' | 'scale'>, pitch: number) =>
+  SCALES[scale].includes((((pitch - root) % 12) + 12) % 12)
+
+export const patternSteps = ({ bars, stepsPerBeat }: Pick<Pattern, 'bars' | 'stepsPerBeat'>, { beatsPerBar }: Pick<Grid, 'beatsPerBar'>) =>
+  bars * beatsPerBar * stepsPerBeat
+
+export const patternSeconds = ({ bars }: Pick<Pattern, 'bars'>, grid: Grid) => bars * barSeconds(grid)
+
+export function createPattern(preset: Preset = PRESETS[0] as Preset, init: Partial<Pattern> = {}): Pattern {
+  return { bars: 4, stepsPerBeat: 4, root: 9, scale: 'minor-pentatonic', ...preset.sound, preset: preset.id, notes: [], ...init }
+}
+
+/** Another sound for the same notes. The notes of a drum kit mean something else, so those two can't be swapped. */
+export function withPreset(pattern: Pattern, { id, sound }: Preset): Pattern {
+  if (Boolean(sound.drums) !== Boolean(pattern.drums)) throw new Error('A drum kit and an instrument can\'t take the place of each other')
+  return { ...pattern, ...sound, preset: id }
+}
+
+/** Changes its instrument, or one drum of its kit. */
+export function changeInstrument(pattern: Pattern, change: Partial<Instrument>, drum = 0): Pattern {
+  if (pattern.drums) {
+    return { ...pattern, drums: pattern.drums.map((one, i) => (i === drum ? { ...one, instrument: { ...one.instrument, ...change } } : one)) }
+  }
+  return pattern.instrument ? { ...pattern, instrument: { ...pattern.instrument, ...change } } : pattern
+}
+
+/** The note that sounds there, also when it began before. */
+export const noteAt = ({ notes }: Pattern, step: number, pitch: number): Note | undefined =>
+  notes.find((note) => note.pitch === pitch && step >= note.step && step < note.step + note.length)
+
+/** Adds a note. One pitch sounds once at a time: what was there makes room. */
+export function putNote(pattern: Pattern, note: Note): Pattern {
+  const end = note.step + note.length
+  const notes = pattern.notes.flatMap((old) => {
+    if (old.pitch !== note.pitch || old.step >= end || old.step + old.length <= note.step) return [old]
+    return old.step < note.step ? [{ ...old, length: note.step - old.step }] : []
+  })
+  return { ...pattern, notes: [...notes, note].sort((a, b) => a.step - b.step || a.pitch - b.pitch) }
+}
+
+/** Takes out the note that begins there. */
+export const removeNote = (pattern: Pattern, step: number, pitch: number): Pattern => ({
+  ...pattern, notes: pattern.notes.filter((note) => note.step !== step || note.pitch !== pitch),
+})
+
+/** Longer: the bars there are repeat. Shorter: the last ones go. */
+export function setBars(pattern: Pattern, bars: number, grid: Pick<Grid, 'beatsPerBar'>): Pattern {
+  const before = patternSteps(pattern, grid)
+  const after = patternSteps({ ...pattern, bars }, grid)
+  const notes: Note[] = []
+  for (let from = 0; from < after; from += before) {
+    for (const note of pattern.notes) {
+      if (note.step >= before || from + note.step >= after) continue
+      notes.push({ ...note, step: from + note.step, length: Math.min(note.length, after - from - note.step) })
+    }
+  }
+  return { ...pattern, bars, notes }
+}
+
+/** A finer or coarser grid. Notes stay where they are in time, or as near as the new steps allow. */
+export function setStepsPerBeat(pattern: Pattern, stepsPerBeat: number): Pattern {
+  const factor = stepsPerBeat / pattern.stepsPerBeat
+  return pattern.notes.reduce(
+    (made, note) => putNote(made, { ...note, step: Math.round(note.step * factor), length: Math.max(1, Math.round(note.length * factor)) }),
+    { ...pattern, stepsPerBeat, notes: [] } as Pattern,
+  )
+}
+
+/** Another key. Between scales of the same size a melody keeps its shape, else every note goes to the nearest one there is. */
+export function setKey(pattern: Pattern, root: number, scale: ScaleId): Pattern {
+  if (pattern.drums) return { ...pattern, root, scale }
+  // Up or down, whichever is nearer.
+  const shift = ((((root - pattern.root) % 12) + 18) % 12) - 6
+  const from = SCALES[pattern.scale]
+  const to = SCALES[scale]
+  const move = (pitch: number): number => {
+    const above = (((pitch - pattern.root) % 12) + 12) % 12
+    const degree = from.indexOf(above)
+    if (degree >= 0 && from.length === to.length) return pitch - above + (to[degree] as number) + shift
+    const near = [0, -1, 1, -2, 2].find((off) => isInScale({ root, scale }, pitch + shift + off)) ?? 0
+    return pitch + shift + near
+  }
+  return pattern.notes.reduce(
+    (made, note) => putNote(made, { ...note, pitch: Math.min(PITCH_MAX, Math.max(0, move(note.pitch))) }),
+    { ...pattern, root, scale, notes: [] } as Pattern,
+  )
+}
+
+const within = (value: number, { min, max }: Range) => value >= min && value <= max
+const whole = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max
+
+function instrumentProblems(instrument: Instrument, what: string): string[] {
+  const problems = (Object.keys(INSTRUMENT_RANGES) as (keyof typeof INSTRUMENT_RANGES)[])
+    .filter((key) => !within(instrument[key], INSTRUMENT_RANGES[key]))
+    .map((key) => `The "${key}" of ${what} must be from ${INSTRUMENT_RANGES[key].min} to ${INSTRUMENT_RANGES[key].max}`)
+  if (!WAVES.includes(instrument.wave)) problems.push(`The wave "${instrument.wave}" of ${what} doesn't exist`)
+  return problems
+}
+
+/** What is wrong with a pattern, in words. Empty when it can be rendered. */
+export function validatePattern(pattern: Pattern): string[] {
+  const { bars, stepsPerBeat, root, scale, instrument, drums, echo, reverb, notes } = pattern
+  const problems: string[] = []
+  const check = (ok: boolean, problem: string) => {
+    if (!ok) problems.push(problem)
+  }
+  check(whole(bars, 1, PATTERN_BARS_MAX), `A loop must have from 1 to ${PATTERN_BARS_MAX} bars`)
+  check((STEPS_PER_BEAT as readonly number[]).includes(stepsPerBeat), `A beat can't have ${stepsPerBeat} steps`)
+  check(whole(root, 0, 11), 'The first note of the scale must be from 0 to 11')
+  check(Object.hasOwn(SCALES, scale), `The scale "${scale}" doesn't exist`)
+  check(within(echo, { min: 0, max: 1 }) && within(reverb, { min: 0, max: 1 }), 'Echo and reverb must be from 0 to 1')
+  check(Boolean(instrument) !== Boolean(drums), 'A loop needs either an instrument or drums')
+  if (instrument) problems.push(...instrumentProblems(instrument, 'the instrument'))
+  if (drums) check(drums.length >= 1 && drums.length <= DRUMS_MAX, `A kit must have from 1 to ${DRUMS_MAX} drums`)
+  for (const drum of drums ?? []) {
+    check(whole(drum.pitch, 0, PITCH_MAX), `The pitch of "${drum.name}" must be from 0 to ${PITCH_MAX}`)
+    problems.push(...instrumentProblems(drum.instrument, `"${drum.name}"`))
+  }
+  check(notes.length <= NOTES_MAX, `A loop can't have more than ${NOTES_MAX} notes`)
+  const highest = drums ? drums.length - 1 : PITCH_MAX
+  const isGood = ({ step, length, pitch, volume }: Note) =>
+    whole(step, 0, Infinity) && whole(length, 1, Infinity) && whole(pitch, 0, highest) && within(volume, { min: 0, max: 1 })
+  check(notes.every(isGood), 'A note is out of range')
+  return problems
+}

@@ -1,0 +1,314 @@
+// The screen where a loop is made: its notes in a grid, and how they sound.
+import { useMemo, useRef, useState } from 'react'
+import type { ListItem } from 'atomic-tui'
+import {
+  Button, Checkbox, Column, Dropdown, Label, Panel, Row, Slider, Spacer, TextField, useGrid, useShortcut,
+} from 'atomic-tui/react'
+import {
+  changeInstrument, isInScale, noteAt, NOTE_NAMES, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, PRESETS, putNote, removeNote, setBars,
+  setKey, setStepsPerBeat, STEPS_PER_BEAT, withPreset, type Instrument, type Note, type Pattern, type ScaleId,
+} from '../../src/synth/index.ts'
+import type { Bench, BenchStem } from './bench.ts'
+import { InstrumentDialog } from './InstrumentDialog.tsx'
+import { GRID_LABEL, NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
+import { fromSlider, presetInstrument, toSlider, withLength } from './sound.ts'
+import { useStep } from './useBench.ts'
+
+/** The volume of a soft note. */
+const SOFT = 0.5
+const OCTAVE = 12
+const UNDO_STEPS = 200
+/** The most columns for one step: wider ones are harder to read. */
+const CELL_MAX = 4
+/** More pitches than these at once, some three octaves, are hard to find one's way in. */
+const ROWS_MAX = 24
+
+const BRIGHTNESS = { key: 'cutoff', byRatio: true } as const
+const LENGTH = { key: 'decay', byRatio: true } as const
+
+const SCALE_ITEMS: ListItem[] = [
+  { id: 'minor-pentatonic', label: 'minor, 5 notes' },
+  { id: 'major-pentatonic', label: 'major, 5 notes' },
+  { id: 'minor', label: 'minor: sad' },
+  { id: 'major', label: 'major: happy' },
+  { id: 'dorian', label: 'dorian: folk' },
+  { id: 'phrygian', label: 'phrygian: dark' },
+  { id: 'harmonic-minor', label: 'harmonic minor' },
+]
+const ROOT_ITEMS: ListItem[] = NOTE_NAMES.map((name, i) => ({ id: `${i}`, label: name }))
+const STEP_ITEMS: ListItem[] = STEPS_PER_BEAT.map((steps) => ({ id: `${steps}`, label: `${steps}` }))
+const BARS = [1, 2, 4, 8, 16, PATTERN_BARS_MAX]
+
+const percent = (value: number) => `${Math.round(value * 100)}%`
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+
+/** The rows from low to high. A note outside the scale has its row too, or it would be heard but not seen. */
+function rowsOf(pattern: Pattern, all: boolean): GridRow[] {
+  // The first drum is at the bottom, as the lowest.
+  if (pattern.drums) return pattern.drums.map(({ name }, pitch) => ({ pitch, label: name, isRoot: false }))
+  const used = new Set(pattern.notes.map(({ pitch }) => pitch))
+  return Array.from({ length: PITCH_MAX + 1 }, (_, pitch) => pitch)
+    .filter((pitch) => all || isInScale(pattern, pitch) || used.has(pitch))
+    .map((pitch) => ({ pitch, label: pitchName(pitch), isRoot: pitch % OCTAVE === pattern.root }))
+}
+
+/** The lowest pitch to show at first. */
+function firstLow(pattern: Pattern): number {
+  if (pattern.notes.length > 0) return Math.min(...pattern.notes.map(({ pitch }) => pitch))
+  return PRESETS.find(({ id }) => id === pattern.preset)?.low ?? 60
+}
+
+/** The notes, where to go from there back to, and what the last change was. */
+function useHistory(pattern: Pattern, onChange: (pattern: Pattern) => void) {
+  const [past, setPast] = useState<readonly Pattern[]>([])
+  const last = useRef<string | null>(null)
+  return {
+    canUndo: past.length > 0,
+    /** Changes with the same `group` in a row, such as those of one slider, are undone together. */
+    change(next: Pattern, group: string | null = null) {
+      if (next === pattern) return
+      if (group === null || group !== last.current) setPast((old) => [...old, pattern].slice(-UNDO_STEPS))
+      last.current = group
+      onChange(next)
+    },
+    undo() {
+      const before = past.at(-1)
+      if (!before) return
+      last.current = null
+      setPast(past.slice(0, -1))
+      onChange(before)
+    },
+  }
+}
+
+/** What the pressed mouse button is doing. */
+interface Drag {
+  /** The pattern before the press, or with a new note: every move starts from there again. */
+  base: Pattern
+  note: Note
+  kind: 'length' | 'paint' | 'erase'
+  /** Whether the press was on a note that was there, and nothing has moved since. */
+  isClick: boolean
+  group: string
+}
+
+export interface LoopEditorProps {
+  bench: Bench
+  stem: BenchStem
+  pattern: Pattern
+  playing: boolean
+  loading: boolean
+  withOthers: boolean
+  onWithOthers(value: boolean): void
+  onChange(pattern: Pattern): void
+  onRename(name: string): void
+  onPlay(): void
+  onSave(): void
+  onDone(): void
+  onTry(instrument: Instrument, pitch: number, seconds: number): void
+}
+
+export function LoopEditor(props: LoopEditorProps) {
+  const { bench, stem, pattern, playing, loading, onTry } = props
+  const { bpm, beatsPerBar } = bench
+  const { cols, rows: screenRows } = useGrid()
+  const { change, undo, canUndo } = useHistory(pattern, props.onChange)
+  const step = useStep(pattern, beatsPerBar)
+  const [low, setLow] = useState(() => firstLow(pattern))
+  const [all, setAll] = useState(false)
+  const [page, setPage] = useState(0)
+  const [drum, setDrum] = useState(0)
+  const [more, setMore] = useState(false)
+  const drag = useRef<Drag | null>(null)
+  const drags = useRef(0)
+  useShortcut('Ctrl+Z', undo, { enabled: canUndo })
+
+  const { drums, stepsPerBeat, notes, bars } = pattern
+  const isDrums = drums !== undefined
+  const instrument = drums?.[drum]?.instrument ?? pattern.instrument
+  const soundName = drums?.[drum]?.name ?? stem.name
+
+  // As many whole bars as fit, or beats where not even one bar does.
+  const room = cols - GRID_LABEL - 4
+  const total = patternSteps(pattern, bench)
+  const perBar = beatsPerBar * stepsPerBeat
+  const fitting = Math.floor(room / 2 / stepsPerBeat)
+  const beats = fitting >= beatsPerBar ? Math.floor(fitting / beatsPerBar) * beatsPerBar : Math.max(1, Math.min(beatsPerBar, Math.floor(room / stepsPerBeat)))
+  const perPage = Math.min(total, beats * stepsPerBeat)
+  const pages = Math.ceil(total / perPage)
+  const shownPage = Math.min(page, pages - 1)
+  const from = shownPage * perPage
+  const to = Math.min(total, from + perPage)
+  const cell = clamp(Math.floor(room / perPage), 1, CELL_MAX)
+
+  const rows = useMemo(() => rowsOf(pattern, all), [pattern, all])
+  const compact = cols < 100 || screenRows < 30
+  const height = Math.min(rows.length, Math.max(ROWS_MAX, drums?.length ?? 0), Math.max(isDrums ? rows.length : 8, screenRows - (compact ? 19 : 18)))
+  const lowest = isDrums ? 0 : clamp(rows.findIndex(({ pitch }) => pitch >= low), 0, rows.length - height)
+  const shown = useMemo(() => rows.slice(lowest, lowest + height).reverse(), [rows, lowest, height])
+  const scroll = (by: number) => {
+    const next = rows[clamp(lowest + by, 0, rows.length - height)]
+    if (next && !isDrums) setLow(next.pitch)
+  }
+
+  const hear = (pitch: number, length: number) => {
+    const sound = drums?.[pitch]?.instrument ?? pattern.instrument
+    // While the music plays, the new note is heard in it.
+    if (!playing && sound) onTry(sound, drums?.[pitch]?.pitch ?? pitch, drums ? sound.attack + sound.decay : (length * 60) / bpm / stepsPerBeat)
+  }
+
+  const press = ({ step: at, pitch, shift }: GridSpot) => {
+    if (isDrums) setDrum(pitch)
+    const group = `drag-${drags.current++}`
+    const there = isDrums ? notes.find((note) => note.pitch === pitch && note.step === at) : noteAt(pattern, at, pitch)
+    if (there && shift) {
+      const volume = there.volume < 1 ? 1 : SOFT
+      change(putNote(removeNote(pattern, there.step, pitch), { ...there, volume }))
+      return
+    }
+    if (there && isDrums) {
+      const next = removeNote(pattern, at, pitch)
+      drag.current = { base: next, note: there, kind: 'erase', isClick: false, group }
+      change(next, group)
+      return
+    }
+    if (there) {
+      drag.current = { base: removeNote(pattern, there.step, pitch), note: there, kind: 'length', isClick: true, group }
+      return
+    }
+    const note: Note = { step: at, pitch, length: 1, volume: shift ? SOFT : 1 }
+    const next = putNote(pattern, note)
+    drag.current = { base: isDrums ? next : pattern, note, kind: isDrums ? 'paint' : 'length', isClick: false, group }
+    change(next, group)
+    hear(pitch, 1)
+  }
+
+  const move = ({ step: at }: GridSpot) => {
+    const now = drag.current
+    if (!now) return
+    const { base, note, kind, group } = now
+    if (kind === 'length') {
+      const length = Math.max(1, at - note.step + 1)
+      drag.current = { ...now, isClick: false }
+      change(putNote(base, { ...note, length }), group)
+      return
+    }
+    const next = kind === 'paint' ? putNote(base, { ...note, step: at }) : removeNote(base, at, note.pitch)
+    drag.current = { ...now, base: next }
+    change(next, group)
+  }
+
+  const release = () => {
+    const now = drag.current
+    drag.current = null
+    if (now?.isClick) change(now.base)
+  }
+
+  const stretch = ({ step: at, pitch }: GridSpot, by: number) => {
+    const note = isDrums ? undefined : noteAt(pattern, at, pitch)
+    if (!note) return
+    const length = clamp(note.length + by, 1, total - note.step)
+    change(putNote(removeNote(pattern, note.step, pitch), { ...note, length }))
+  }
+
+  const presetItems = useMemo<ListItem[]>(
+    () => PRESETS.filter(({ sound }) => Boolean(sound.drums) === isDrums).map(({ id, name }) => ({ id, label: name })),
+    [isDrums],
+  )
+  const barItems = useMemo<ListItem[]>(
+    () => [...new Set([...BARS, bars])].sort((a, b) => a - b).map((count) => ({ id: `${count}`, label: `${count}` })),
+    [bars],
+  )
+  const drumItems = useMemo<ListItem[]>(() => (drums ?? []).map(({ name }, i) => ({ id: `${i}`, label: name })), [drums])
+  const setPreset = (id: string) => {
+    const preset = PRESETS.find((one) => one.id === id)
+    if (!preset) return
+    const next = withPreset(pattern, preset)
+    // A kit may have fewer drums than the one before.
+    const count = next.drums?.length ?? Infinity
+    change({ ...next, notes: next.notes.filter(({ pitch }) => pitch < count) })
+    setDrum(0)
+  }
+  const setSound = (part: Partial<Instrument>, group: string) => change(changeInstrument(pattern, part, drum), `${group}-${drum}`)
+
+  const width = compact ? 24 : 26
+  const slider = (label: string, value: number, format: (value: number) => string, onSlide: (value: number) => void) => (
+    <Row gap={1}>
+      <Label width={11}>{label}</Label>
+      <Slider width={compact ? 17 : width} min={0} max={1} step={0.02} value={value} format={format} onChange={onSlide} />
+    </Row>
+  )
+  const last = Math.floor((to - 1) / perBar) + 1
+  const first = Math.floor(from / perBar) + 1
+  const where = first === last ? `bar ${first} of ${bars}` : `bars ${first}-${last} of ${bars}`
+
+  return (
+    <>
+      <Panel title="Loop">
+        <Row gap={compact ? 1 : 2}>
+          <Button shortcut="p" onClick={props.onPlay}>{playing ? ' ■ Stop (P) ' : ' ► Play (P) '}</Button>
+          <TextField width={compact ? 14 : 24} maxLength={60} value={stem.name} onChange={props.onRename} />
+          <Checkbox value={props.withOthers} onChange={props.onWithOthers}>{compact ? 'with others' : 'with the other stems'}</Checkbox>
+          <Spacer />
+          <Button onClick={props.onDone}> Done </Button>
+        </Row>
+        <Row gap={1}>
+          <Label>Bars</Label>
+          <Dropdown width={6} items={barItems} value={`${bars}`} onChange={(id) => change(setBars(pattern, Number(id), bench))} />
+          <Label>{compact ? 'Steps' : 'Steps per beat'}</Label>
+          <Dropdown width={5} items={STEP_ITEMS} value={`${stepsPerBeat}`} onChange={(id) => change(setStepsPerBeat(pattern, Number(id)))} />
+          {!isDrums && (
+            <>
+              <Label>Key</Label>
+              <Dropdown width={6} items={ROOT_ITEMS} value={`${pattern.root}`} onChange={(id) => change(setKey(pattern, Number(id), pattern.scale))} />
+              <Dropdown width={18} items={SCALE_ITEMS} value={pattern.scale} onChange={(id) => change(setKey(pattern, pattern.root, id as ScaleId))} />
+              {!compact && <Checkbox value={all} onChange={setAll}>show all twelve notes</Checkbox>}
+            </>
+          )}
+        </Row>
+      </Panel>
+      <Panel title={isDrums ? 'Hits' : 'Notes'}>
+        <NoteGrid
+          rows={shown} notes={notes} from={from} to={to} cell={cell} stepsPerBeat={stepsPerBeat} stepsPerBar={perBar} playing={step} isDrums={isDrums}
+          onPress={press} onDrag={move} onRelease={release} onScroll={scroll} onStretch={stretch}
+        />
+        <Row gap={1}>
+          <Button disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)}> ◄ </Button>
+          <Label>{where}</Label>
+          <Button disabled={shownPage >= pages - 1} onClick={() => setPage(shownPage + 1)}> ► </Button>
+          {!isDrums && <Button onClick={() => scroll(rows.filter(({ pitch }) => pitch < OCTAVE).length)}>{compact ? ' ▲ ' : ' ▲ Higher '}</Button>}
+          {!isDrums && <Button onClick={() => scroll(-rows.filter(({ pitch }) => pitch < OCTAVE).length)}>{compact ? ' ▼ ' : ' ▼ Lower '}</Button>}
+          <Button disabled={!canUndo} onClick={undo}> Undo </Button>
+          <Button disabled={notes.length === 0} onClick={() => change({ ...pattern, notes: [] })}> Clear </Button>
+        </Row>
+        <Label>
+          {isDrums ? 'Click to add or remove a hit. Shift+click makes it soft.' : `Click to add or remove a note, drag to make it longer.${compact ? '' : ' Shift+click makes it soft.'}`}
+        </Label>
+      </Panel>
+      <Panel title="Sound">
+        <Row gap={1}>
+          <Dropdown width={15} items={presetItems} value={pattern.preset ?? ''} placeholder="Own sound" onChange={setPreset} />
+          {isDrums && <Dropdown width={13} items={drumItems} value={`${drum}`} onChange={(id) => setDrum(Number(id))} />}
+          <Button onClick={() => setMore(true)}> More... </Button>
+          <Spacer />
+          <Button disabled={loading} onClick={props.onSave}>{compact ? ' Save ' : ' Save as ogg '}</Button>
+        </Row>
+        {instrument && (
+          <Row gap={2}>
+            <Column>
+              {slider('Brightness', toSlider(BRIGHTNESS, instrument.cutoff), percent, (at) => setSound({ cutoff: fromSlider(BRIGHTNESS, at) }, 'cutoff'))}
+              {slider('Length', toSlider(LENGTH, instrument.decay), percent, (at) =>
+                setSound(withLength(instrument, presetInstrument(pattern, drum), fromSlider(LENGTH, at)), 'length'))}
+              {slider('Wobble', Math.min(1, instrument.wobble), percent, (wobble) => setSound({ wobble }, 'wobble'))}
+            </Column>
+            <Column>
+              {slider('Echo', pattern.echo, percent, (echo) => change({ ...pattern, echo }, 'echo'))}
+              {slider('Reverb', pattern.reverb, percent, (reverb) => change({ ...pattern, reverb }, 'reverb'))}
+            </Column>
+          </Row>
+        )}
+      </Panel>
+      {instrument && <InstrumentDialog open={more} name={soundName} instrument={instrument} onChange={setSound} onClose={() => setMore(false)} />}
+    </>
+  )
+}

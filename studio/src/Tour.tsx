@@ -8,15 +8,19 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Add your music',
-    text: 'Drop your audio files on the page, or choose File > Add audio files. Use stems: parts of one piece, such as drums and bass, with the same tempo and start. No files yet? Choose File > Add demo tones.',
+    text: 'Drop your audio files on the page, or choose File > Add audio files. Use stems: parts of one piece, such as drums and bass, with the same tempo and start. No files yet? Choose File > Add demo loops, or make your own with File > New loop.',
+  },
+  {
+    title: 'Make your own',
+    text: 'File > New loop (N) asks for a sound, then shows a grid. Click to add notes, and press Play to hear them. Only notes that go well together are shown. Done brings you back, and Edit > Notes opens it again.',
   },
   {
     title: 'Set the time',
-    text: 'Under "Time", enter the BPM and the beats per bar of your music. "What happened" warns you when a file is not a whole number of bars long. Then the BPM is probably wrong.',
+    text: 'Under "Time", enter the BPM (how fast it is) and the beats per bar (nearly always 4). Not sure of the BPM? "Find BPM" offers those that fit your files. Help > BPM, beats and bars explains the words.',
   },
   {
     title: 'Choose where stems play',
-    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. "+ Area" adds more areas. The slider is its volume.',
+    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. "+ Area" adds more areas. The slider is its volume. Edit > Effects adds echo and reverb.',
   },
   {
     title: 'Play and trigger',

@@ -1,4 +1,7 @@
-import type { Cue, MixState, Rule, Section, Stem } from './types.ts'
+import type { Cue, Echo, MixState, Reverb, Rule, Section, Stem } from './types.ts'
+import { INSTRUMENT_RANGES } from '../synth/presets.ts'
+import { validatePattern } from '../synth/pattern.ts'
+import type { Drum, Instrument, Note, Pattern } from '../synth/types.ts'
 import { validateCue } from './validate.ts'
 
 export const PROJECT_VERSION = 1
@@ -8,6 +11,8 @@ export interface Asset {
   id: string
   /** Its file name, without a folder. No two assets have the same. */
   file: string
+  /** The notes it was made from, for a sound that was made here. */
+  pattern?: Pattern
 }
 
 /** Everything but the audio itself: what `project.json` holds, and what a game needs next to its own sounds. */
@@ -35,10 +40,11 @@ export function validateProject({ assets, cues }: Project): string[] {
   const problems: string[] = []
   const ids = new Set<string>()
   const files: string[] = []
-  for (const { id, file } of assets) {
+  for (const { id, file, pattern } of assets) {
     if (ids.has(id)) problems.push(`Two sounds have the id "${id}"`)
     if (file !== uniqueFileName(file, [])) problems.push(`"${file}" can't be a file name`)
     else if (file !== uniqueFileName(file, files)) problems.push(`Two sounds have the file name "${file}"`)
+    if (pattern) problems.push(...validatePattern(pattern).map((problem) => `${file}: ${problem}`))
     ids.add(id)
     files.push(file)
   }
@@ -103,6 +109,17 @@ const readStem = (from: Fields, where: string): Stem => ({
   assetId: text(from, 'assetId', where),
   volume: number(from, 'volume', where),
   ...optional(from, 'section', where, text),
+  ...optional(from, 'echo', where, number),
+  ...optional(from, 'reverb', where, number),
+})
+
+const readEcho = (from: Fields, key: string, where: string): Echo => {
+  const echo = fields(from[key], `${where}, ${key}`)
+  return { beats: number(echo, 'beats', `${where}, ${key}`), repeat: number(echo, 'repeat', `${where}, ${key}`) }
+}
+
+const readReverb = (from: Fields, key: string, where: string): Reverb => ({
+  seconds: number(fields(from[key], `${where}, ${key}`), 'seconds', `${where}, ${key}`),
 })
 
 const readSection = (from: Fields, where: string): Section => ({
@@ -144,6 +161,54 @@ const readCue = (from: Fields, where: string): Cue => ({
   states: list(from, 'states', where, readState),
   ...optional(from, 'initial', where, text),
   rules: list(from, 'rules', where, readRule),
+  ...optional(from, 'echo', where, readEcho),
+  ...optional(from, 'reverb', where, readReverb),
+})
+
+const INSTRUMENT_NUMBERS = Object.keys(INSTRUMENT_RANGES) as (keyof typeof INSTRUMENT_RANGES)[]
+
+function readInstrument(from: Fields, key: string, where: string): Instrument {
+  const place = `${where}, ${key}`
+  const instrument = fields(from[key], place)
+  const numbers = Object.fromEntries(INSTRUMENT_NUMBERS.map((name) => [name, number(instrument, name, place)]))
+  // An unknown wave is refused by validatePattern, as is an unknown scale.
+  return { ...numbers, wave: text(instrument, 'wave', place) } as unknown as Instrument
+}
+
+const readDrum = (from: Fields, where: string): Drum => ({
+  name: text(from, 'name', where),
+  pitch: number(from, 'pitch', where),
+  instrument: readInstrument(from, 'instrument', where),
+})
+
+const readNote = (from: Fields, where: string): Note => ({
+  step: number(from, 'step', where),
+  length: number(from, 'length', where),
+  pitch: number(from, 'pitch', where),
+  volume: number(from, 'volume', where),
+})
+
+function readPattern(asset: Fields, key: string, asWhere: string): Pattern {
+  const where = `${asWhere}, ${key}`
+  const from = fields(asset[key], where)
+  return {
+    bars: number(from, 'bars', where),
+    stepsPerBeat: number(from, 'stepsPerBeat', where),
+    root: number(from, 'root', where),
+    scale: text(from, 'scale', where) as Pattern['scale'],
+    ...optional(from, 'preset', where, text),
+    ...optional(from, 'instrument', where, readInstrument),
+    ...(from.drums === undefined ? {} : { drums: list(from, 'drums', where, readDrum) }),
+    echo: number(from, 'echo', where),
+    reverb: number(from, 'reverb', where),
+    notes: list(from, 'notes', where, readNote),
+  }
+}
+
+const readAsset = (from: Fields, where: string): Asset => ({
+  id: text(from, 'id', where),
+  file: text(from, 'file', where),
+  ...optional(from, 'pattern', where, readPattern),
 })
 
 /** Reads what serializeProject wrote. Throws, saying what is wrong, on anything else. */
@@ -160,7 +225,7 @@ export function parseProject(json: string): Project {
   if (version > PROJECT_VERSION) throw new Error('This project was made with a newer version of undersong')
   if (version !== PROJECT_VERSION) throw new Error(`Unknown project version ${version}`)
   const project: Project = {
-    assets: list(from, 'assets', 'The project', (item, where) => ({ id: text(item, 'id', where), file: text(item, 'file', where) })),
+    assets: list(from, 'assets', 'The project', readAsset),
     cues: list(from, 'cues', 'The project', readCue),
     ...optional(from, 'credits', 'The project', text),
   }

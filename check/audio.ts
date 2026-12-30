@@ -1,5 +1,6 @@
 // Renders the engine to samples in a real browser and measures them. Run by scripts/audio-check.mjs.
-import { addRule, addSection, addState, addStem, createCue, createEngine, type Cue, type Engine } from '../src/index.ts'
+import { addRule, addSection, addState, addStem, createCue, createEngine, updateStem, type Cue, type Engine } from '../src/index.ts'
+import { createPattern, encodeLoop, OPUS_RATE, PRESETS, putNote, renderPattern } from '../src/synth/index.ts'
 
 interface Result {
   name: string
@@ -98,6 +99,32 @@ function twoSections(quantize: 'bar' | 'loop'): Cue {
   return addRule(cue, { on: 'enter', off: 'leave', state: 'in', quantize, fade: 0.02 })
 }
 
+/** Four bars at 133 BPM, which is no whole number of Opus packets, of tones that fit the loop: any seam is a fault. */
+async function oggTrial(rate: number) {
+  const frames = Math.round((960 / 133) * OPUS_RATE)
+  const tone = (cycles: number, i: number) => 0.3 * Math.sin((2 * Math.PI * cycles * i) / frames)
+  const left = Float32Array.from({ length: frames }, (_, i) => tone(1588, i) + tone(3000, i))
+  const right = Float32Array.from({ length: frames }, (_, i) => tone(2100, i))
+  const file = await encodeLoop([left, right])
+  const decoded = await new OfflineAudioContext(2, 1, rate).decodeAudioData(await file.arrayBuffer())
+  const length = Math.round((frames * rate) / OPUS_RATE)
+  const heard = decoded.getChannelData(0)
+  const expected = (i: number) => {
+    const at = (i * OPUS_RATE) / rate
+    return tone(1588, at) + tone(3000, at)
+  }
+  /** The biggest difference around the point where the loop repeats, and elsewhere. */
+  const off = (from: number, to: number) => {
+    let worst = 0
+    for (let i = from; i < to; i++) worst = Math.max(worst, Math.abs((heard[i] ?? 0) - expected(i)))
+    return worst
+  }
+  const [start, middle, end] = [off(0, 500), off(length / 2 - 500, length / 2 + 500), off(length - 500, length - 1)]
+  const ok = Math.abs(decoded.length - length) <= 1 && Math.max(start, middle, end) < 0.05
+  const sizes = `${decoded.length - length} samples too long, ${Math.round(file.size / 1024)} kB`
+  return { ok, detail: `${sizes}, off by ${[start, middle, end].map((one) => one.toFixed(4)).join(', ')} at the start, middle, end` }
+}
+
 const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
   async 'loops of 1, 8 and 32 bars stay together for 5 minutes'() {
     const audio = { a: clicks(2, 120, 0), b: clicks(16, 120, 100), c: clicks(64, 120, 200) }
@@ -162,6 +189,59 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const off = sound.subarray(RATE * 0.2).reduce((max, one) => Math.max(max, Math.abs(one - 1)), 0)
     return { ok: off < 1e-6, detail: `off by ${off}` }
   },
+  async 'the echo lands on the beat, and rings on when its section is over'() {
+    // One click at the start of section a. Section b, which is silent, takes over after a bar.
+    let cue = updateStem(twoSections('bar'), 'a', { echo: 1 })
+    cue = { ...cue, echo: { beats: 1.5, repeat: 0.8 } }
+    const click = buffer(8, (data) => (data[0] = 1))
+    const sound = await render(cue, { a: click }, 5, [[1, enter]])
+    const peaks = [0, 1, 2, 3].map((n) => {
+      const near = Math.round((START + n * 0.75) * RATE)
+      const part = sound.subarray(near - 200, near + 200)
+      return { off: part.reduce((best, one, i) => (one > (part[best] ?? 0) ? i : best), 0) - 200, height: Math.max(...part) }
+    })
+    const ok = peaks.every(({ off, height }) => Math.abs(off) <= 1 && height > 0.05) && Math.abs(peaks[1]!.height - 1) < 0.05
+    return { ok, detail: peaks.map(({ off, height }) => `${height.toFixed(2)} (${off} samples off)`).join(', ') }
+  },
+  async 'the reverb is about as loud as the sound, dies away, and stopping ends it'() {
+    const noise = buffer(8, (data) => data.forEach((_, i) => (data[i] = Math.random() - 0.5)))
+    const wet = { ...updateStem(area('now', 0.01), 'a', { reverb: 1 }), reverb: { seconds: 1.5 } }
+    const run = (last: Moment) => render(wet, { a: noise }, 6, [[0.2, enter], last])
+    const level = (sound: Float32Array, from: number) => {
+      const part = sound.subarray(RATE * from, RATE * (from + 0.2))
+      return Math.sqrt(part.reduce((sum, one) => sum + one * one, 0) / part.length)
+    }
+    const [left, stopped] = await Promise.all([run([3, leave]), run([3, (engine) => engine.stop()])])
+    const got = [level(left, 2.5), level(left, 3.05), level(left, 3.5), level(left, 5.5), level(stopped, 3.1)]
+    const dry = 0.5 / Math.sqrt(3)
+    const ok = got[0]! > dry * 1.2 && got[0]! < dry * 1.7 && got[1]! > dry * 0.4 && got[2]! < got[1]! && got[2]! > 0.005 && got[3]! < 0.001 && got[4]! < 1e-4
+    return { ok, detail: `with the sound, just after, later, at the end, stopped: ${got.map((one) => one.toFixed(4)).join(', ')}` }
+  },
+  async 'a stem without effects is the same next to one that has them'() {
+    const plain = together(['a'])
+    const more = updateStem(addStem(plain, { name: 'b', assetId: 'b' }), 'b', { echo: 1, reverb: 1 })
+    const audio = { a: clicks(8, 120, 0), b: constant(8) }
+    const [one, two] = await Promise.all([render(plain, audio, 9), render(more, audio, 9)])
+    const off = one.reduce((worst, value, i) => Math.max(worst, Math.abs(value - (two[i] ?? 0))), 0)
+    return { ok: off < 1e-6, detail: `off by ${off}` }
+  },
+  async 'a loop from the synth has no seam as an ogg file'() {
+    // A bell that is struck just before the end rings on over the seam.
+    const bell = createPattern(PRESETS.find(({ id }) => id === 'bell'), { bars: 1 })
+    const [left, right] = renderPattern(putNote(bell, { step: 14, length: 2, pitch: 72, volume: 1 }), { bpm: 133, beatsPerBar: 4 }, OPUS_RATE)
+    const file = await encodeLoop([left, right])
+    const heard = (await new OfflineAudioContext(2, 1, OPUS_RATE).decodeAudioData(await file.arrayBuffer())).getChannelData(0)
+    const off = (from: number, to: number) => {
+      let sum = 0
+      for (let i = from; i < to; i++) sum += ((heard[i] ?? 0) - (left[i] ?? 0)) ** 2
+      return Math.sqrt(sum / (to - from))
+    }
+    const size = left.length
+    const [start, end] = [off(0, 500), off(size - 500, size)]
+    return { ok: heard.length === size && start < 0.02 && end < 0.02, detail: `off by ${start.toFixed(4)} at the start, ${end.toFixed(4)} at the end` }
+  },
+  'an ogg loop keeps its length and has no seam': () => oggTrial(OPUS_RATE),
+  'also when it plays at 44100 Hz': () => oggTrial(RATE),
 }
 
 const results: Result[] = await Promise.all(

@@ -1,0 +1,162 @@
+// The grid that notes are written in: steps from left to right, pitches or drums from top to bottom.
+import { defineControl, type CellPainter, type Color, type ControlView } from 'atomic-tui'
+import { controlComponent } from 'atomic-tui/react'
+import type { Note } from '../../src/synth/index.ts'
+
+export interface GridRow {
+  pitch: number
+  label: string
+  /** The first note of the scale, to find one's way by. */
+  isRoot: boolean
+}
+
+/** Where in the grid something happened. `shift`: the Shift key was down, or it was the right mouse button. */
+export interface GridSpot {
+  step: number
+  pitch: number
+  shift: boolean
+}
+
+export interface NoteGridProps {
+  rows: readonly GridRow[]
+  notes: readonly Note[]
+  /** The steps shown, from `from` up to but not including `to`. */
+  from: number
+  to: number
+  /** The columns of one step. */
+  cell: number
+  stepsPerBeat: number
+  stepsPerBar: number
+  /** The step that plays now. */
+  playing: number | null
+  /** Drums are only hit, so their length isn't shown. */
+  isDrums: boolean
+  /** A press, also with Enter on the marked cell. */
+  onPress(spot: GridSpot): void
+  /** The mouse went to another cell with the button down. */
+  onDrag(spot: GridSpot): void
+  onRelease(): void
+  /** Up is above 0. */
+  onScroll(rows: number): void
+  /** Longer or shorter, by keyboard. */
+  onStretch(spot: GridSpot, by: number): void
+}
+
+interface NoteGridState {
+  /** The cell the keyboard is on, counted from the top left. */
+  col: number
+  row: number
+}
+interface NoteGridStyle {
+  text: Color
+  root: Color
+  empty: Color
+  beat: Color
+  bar: Color
+  note: Color
+  soft: Color
+  playing: Color
+  cursor: Color
+}
+type View = ControlView<NoteGridProps, NoteGridState, NoteGridStyle>
+
+export const GRID_LABEL = 9
+
+function spotAt({ props }: View, x: number, y: number, shift: boolean): GridSpot | null {
+  const { rows, from, to, cell } = props
+  if (rows.length === 0) return null
+  const row = rows[Math.max(0, Math.min(rows.length - 1, y))]
+  const step = from + Math.floor((x - GRID_LABEL) / cell)
+  return row ? { step: Math.max(from, Math.min(to - 1, step)), pitch: row.pitch, shift } : null
+}
+
+const cursorSpot = (c: View, shift = false) => spotAt(c, GRID_LABEL + c.state.col * c.props.cell, c.state.row, shift)
+
+function paint(c: View, painter: CellPainter) {
+  const { rows, notes, from, to, cell, stepsPerBeat, stepsPerBar, playing, isDrums } = c.props
+  const { style } = c
+  rows.forEach(({ pitch, label, isRoot }, y) => {
+    painter.text(0, y, label.slice(0, GRID_LABEL - 1), { fg: isRoot ? style.root : style.text })
+    for (let step = from; step < to; step++) {
+      const x = GRID_LABEL + (step - from) * cell
+      const glyph = step % stepsPerBar === 0 ? '│' : step % stepsPerBeat === 0 ? '┊' : '·'
+      const fg = step % stepsPerBar === 0 ? style.bar : step % stepsPerBeat === 0 ? style.beat : style.empty
+      painter.put(x, y, glyph, step === playing ? { fg, bg: style.playing } : { fg })
+      if (cell > 1) painter.fill(x + 1, y, cell - 1, 1, ' ', step === playing ? { bg: style.playing } : {})
+    }
+    for (const note of notes) {
+      if (note.pitch !== pitch) continue
+      const end = note.step + (isDrums ? 1 : note.length)
+      const first = Math.max(from, note.step)
+      const last = Math.min(to, end)
+      if (first >= last) continue
+      const fg = note.volume < 1 ? style.soft : style.note
+      // A gap at the end, so that two notes in a row can be told apart.
+      const gap = cell > 1 && end <= to ? 1 : 0
+      painter.fill(GRID_LABEL + (first - from) * cell, y, (last - first) * cell - gap, 1, '█', { fg })
+      if (gap) painter.put(GRID_LABEL + (last - from) * cell - 1, y, '▌', { fg })
+    }
+  })
+  if (c.focused) {
+    const x = GRID_LABEL + Math.min(c.state.col, to - from - 1) * cell
+    painter.put(x, Math.min(c.state.row, rows.length - 1), '+', { fg: style.cursor })
+  }
+}
+
+const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
+  name: 'noteGrid',
+  init: () => ({ col: 0, row: 0 }),
+  style: ({ colors }) => ({
+    text: colors.text, root: colors.accent, empty: colors.pressed, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim,
+    playing: colors.pressed, cursor: colors.accent,
+  }),
+  measure: ({ props }) => ({ cols: GRID_LABEL + (props.to - props.from) * props.cell, rows: props.rows.length }),
+  focusable: () => true,
+  paint,
+
+  onPointer(c, event) {
+    if (event.type === 'down') {
+      const outside = event.x < GRID_LABEL || event.x >= GRID_LABEL + (c.props.to - c.props.from) * c.props.cell || event.y >= c.props.rows.length
+      const spot = spotAt(c, event.x, event.y, event.shift || event.button === 2)
+      if (event.button === 1 || outside || !spot) return false
+      c.setState({ col: spot.step - c.props.from, row: event.y })
+      c.props.onPress(spot)
+      return true
+    }
+    if (event.type === 'move' && c.pressed) {
+      const spot = spotAt(c, event.x, event.y, event.shift)
+      if (spot) c.props.onDrag(spot)
+      return true
+    }
+    if (event.type === 'up' || event.type === 'cancel') c.props.onRelease()
+    return false
+  },
+
+  onWheel(c, event) {
+    if (event.rows === 0) return false
+    c.props.onScroll(-event.rows)
+    return true
+  },
+
+  onKey(c, event) {
+    const { from, to, rows } = c.props
+    const { col, row } = c.state
+    const sideways = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+    const upright = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+    const spot = cursorSpot(c, event.shift)
+    if (event.ctrl || event.alt || event.meta || !spot) return false
+    if (sideways && event.shift) c.props.onStretch(spot, sideways)
+    else if (sideways) c.setState({ col: Math.max(0, Math.min(to - from - 1, col + sideways)) })
+    else if (upright) {
+      // Past the edge the pitches move instead.
+      if (row + upright < 0 || row + upright >= rows.length) c.props.onScroll(-upright)
+      else c.setState({ row: row + upright })
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      c.props.onPress(spot)
+      c.props.onRelease()
+    } else return false
+    return true
+  },
+})
+
+export const NoteGrid = controlComponent(noteGrid)

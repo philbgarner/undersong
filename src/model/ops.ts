@@ -22,10 +22,9 @@ export function createCue(init: Partial<Cue> = {}): Cue {
   return { id: 'cue', name: 'Cue', bpm: 120, beatsPerBar: 4, bars: 4, stems: [], states: [], rules: [], ...init }
 }
 
-export function addStem(cue: Cue, stem: { name: string; assetId: string; id?: string; volume?: number; section?: string }): Cue {
+export function addStem(cue: Cue, stem: Omit<Stem, 'id' | 'volume'> & Partial<Stem>): Cue {
   const id = stem.id ?? uniqueId(stem.name, ids(cue.stems))
-  const { name, assetId, volume = 1, section } = stem
-  return { ...cue, stems: [...cue.stems, { id, name, assetId, volume, ...(section === undefined ? {} : { section }) }] }
+  return { ...cue, stems: [...cue.stems, { volume: 1, ...stem, id }] }
 }
 
 export function updateStem(cue: Cue, id: string, change: Partial<Omit<Stem, 'id'>>): Cue {

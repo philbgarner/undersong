@@ -7,8 +7,13 @@
 3. **Rules and saving:**
    - Saving (done): a project file with the audio, and the settings alone for a game with its own sounds. One versioned format.
    - A rule editor in the studio, for any event, state and priority. Until then it only opens projects that its area buttons can show.
-4. **ac-dc-edit:** a music panel there, and the runtime sending its events here. An area trigger there reports `leave` only when a link listens
+4. **Making loops,** before the rule editor:
+   - Find BPM (done): the studio suggests tempos from the lengths of the files.
+   - Echo and reverb (done): an amount per stem, and one echo and one room per cue.
+   - A synth in the library and a note grid in the studio (done): its loops are ordinary stems. The presets still need a composer's ear.
+   - Saving them as ogg (done): measured in Chromium only. Other browsers get WAV if they have no Opus encoder.
+5. **ac-dc-edit:** a music panel there, and the runtime sending its events here. An area trigger there reports `leave` only when a link listens
    to it, so either the runtime changes or levels use a Broadcast for each.
-5. **Later:** one-shot stingers, tempo changes, effects.
+6. **Later:** one-shot stingers, tempo changes, effects that change with the area, a short piece of any file as the synth's wave.
 
 Open: the music so far repeats a phrase of 16 s or less four times per file. Shorter files would take a quarter of the memory.
