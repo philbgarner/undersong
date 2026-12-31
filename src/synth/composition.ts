@@ -1,5 +1,5 @@
 // A composition plays other sounds one after the other and together, bar by bar, and makes one loop of them.
-import { echo, echoRepeats, reverb, type Stereo } from '../effects/effects.ts'
+import { activeFilters, echo, echoRepeats, filter, FILTER_MEMORY, reverb, type Filters, type Stereo } from '../effects/effects.ts'
 import { barSeconds, beatSeconds, fitLength } from '../engine/clock.ts'
 import type { Echo, Grid, Reverb } from '../model/types.ts'
 
@@ -89,7 +89,7 @@ export function validateComposition({ bars, tracks }: Composition, assets: Reado
 }
 
 /** A sound that a composition plays, at the sample rate of the mix. */
-export interface Ingredient {
+export interface Ingredient extends Filters {
   /** One or two. */
   channels: readonly Float32Array[]
   /** How much of it goes into the echo and the reverb, from 0 to 1. */
@@ -121,6 +121,14 @@ export function loopReverb(middle: Float32Array, sampleRate: number, seconds: nu
   return [left as Float32Array, right as Float32Array]
 }
 
+/** A loop through its filters. */
+function loopFiltered(side: Float32Array, sampleRate: number, filters: Filters): Float32Array {
+  const active = activeFilters(filters)
+  if (active.length === 0 || side.length === 0) return side
+  const run = (input: Float32Array) => [active.reduce((sound, [kind, hertz]) => filter(sound, sampleRate, kind, hertz), input)]
+  return settled(side, FILTER_MEMORY * sampleRate, run)[0] as Float32Array
+}
+
 function addTo(target: Float32Array, sound: Float32Array, amount = 1) {
   for (let i = 0; i < target.length; i++) target[i] = (target[i] as number) + (sound[i] as number) * amount
 }
@@ -145,12 +153,13 @@ export function mixComposition(
     const ingredient = ingredients.get(asset)
     if (heard.length === 0 || volume === 0) continue
     if (!ingredient) throw new Error(`The sound of "${asset}" is missing`)
-    const length = ingredient.channels[0]?.length ?? 0
+    const channels = ingredient.channels.map((side) => loopFiltered(side, sampleRate, ingredient))
+    const length = channels[0]?.length ?? 0
     const own = fitLength(grid, length / sampleRate).bars
     const round = Math.round(own * bar)
     const isOn = new Set(heard)
     const sides = [0, 1].map((side) => {
-      const source = (ingredient.channels[side] ?? ingredient.channels[0]) as Float32Array
+      const source = (channels[side] ?? channels[0]) as Float32Array
       const read = (at: number) => {
         const i = at < 0 ? at + round : at >= round ? at - round : at
         // One sample less comes from rounding, not from a gap in the music.

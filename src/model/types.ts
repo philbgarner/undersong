@@ -19,6 +19,10 @@ export interface Stem {
   volume: number
   /** The section it belongs to. Left out: it plays on through every section. */
   section?: string
+  /** Takes away what is below this many hertz: a high-pass. From FILTER_HERTZ.min, which is also the default and takes nothing. */
+  lowCut?: number
+  /** Takes away what is above this many hertz: a low-pass. Up to FILTER_HERTZ.max, which is also the default and takes nothing. */
+  highCut?: number
   /** How much of it goes into the cue's echo, from 0 to 1. Default 0. */
   echo?: number
   /** How much of it goes into the cue's reverb, from 0 to 1. Default 0. */

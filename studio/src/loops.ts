@@ -73,11 +73,15 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
         composition, bpm, beatsPerBar,
         ...(used.some((stem) => stem.echo > 0) ? [echo.beats, echo.repeat] : [null, null]),
         used.some((stem) => stem.reverb > 0) ? reverb.seconds : null,
-        ...used.flatMap((stem) => [stem.id, stem.pattern, stem.echo, stem.reverb]),
+        ...used.flatMap((stem) => [stem.id, stem.pattern, stem.echo, stem.reverb, stem.lowCut, stem.highCut]),
       ],
       async make() {
         const ingredients = await Promise.all(
-          used.map(async (stem): Promise<[string, Ingredient]> => [stem.id, { channels: await channelsOf(stem), echo: stem.echo, reverb: stem.reverb }]),
+          used.map(async (stem): Promise<[string, Ingredient]> => {
+            const { lowCut, highCut } = stem
+            const cuts = { ...(lowCut === undefined ? {} : { lowCut }), ...(highCut === undefined ? {} : { highCut }) }
+            return [stem.id, { channels: await channelsOf(stem), echo: stem.echo, reverb: stem.reverb, ...cuts }]
+          }),
         )
         return render({
           kind: 'composition', composition, ingredients: new Map(ingredients), effects: { echo, reverb }, grid: { bpm, beatsPerBar }, sampleRate: OPUS_RATE,

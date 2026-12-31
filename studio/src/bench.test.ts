@@ -126,3 +126,14 @@ it('copies a stem right below it, with a name of its own', () => {
   // Two stems with one file are saved as two files.
   expect(benchProject(all).assets.map(({ file }) => file).slice(3)).toEqual(['hum.ogg', 'hum-2.ogg'])
 })
+
+it('saves the filters of a stem, and only those that take something away', () => {
+  const base = { duration: 8, volume: 1, plays: 'always' as const, echo: 0, reverb: 0 }
+  const bench: Bench = {
+    ...EMPTY_BENCH,
+    stems: [{ ...base, id: 'a', name: 'a', file: 'a.ogg', highCut: 700 }, { ...base, id: 'b', name: 'b', file: 'b.ogg', lowCut: 20, highCut: 20_000 }],
+  }
+  const project = parseProject(serializeProject(benchProject(bench)))
+  expect(project.cues[0]!.stems.map(({ lowCut, highCut }) => [lowCut, highCut])).toEqual([[undefined, 700], [undefined, undefined]])
+  expect(projectBench(project, new Map([['a', 8], ['b', 8]])).stems[0]).toEqual(bench.stems[0])
+})

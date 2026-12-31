@@ -91,6 +91,20 @@ describe('mixing', () => {
     expect(left[0.375 * RATE - 1000]).toBeCloseTo(0.5, 2)
   })
 
+  it('plays a sound through its filters, without a seam', () => {
+    const wave = (hertz: number) => (i: number) => 0.4 * Math.sin((2 * Math.PI * hertz * i) / RATE)
+    const loud = (side: Float32Array) => Math.max(...side.map(Math.abs))
+    const all = setHeard(createComposition(2), a, 0, 1, true)
+    const heard = (hertz: number, cuts: Partial<Ingredient>) => mix(all, { a: sound(1, wave(hertz), cuts) })[0]
+    expect(loud(heard(100, { highCut: 1000 }))).toBeCloseTo(0.4, 2)
+    expect(loud(heard(2000, { highCut: 500 }))).toBeLessThan(0.03)
+    expect(loud(heard(100, { lowCut: 800 }))).toBeLessThan(0.01)
+    // 3 dB less at the frequency itself, also over the seam.
+    const [edge] = [heard(500, { highCut: 500 })]
+    expect(loud(edge)).toBeCloseTo(0.4 * Math.SQRT1_2, 2)
+    expect(biggestStep(edge)).toBeLessThan(0.12)
+  })
+
   it('is turned down where it would be too loud', () => {
     const [left] = mix(setHeard(setHeard(createComposition(1), a, 0, 0, true), { asset: 'b', volume: 1 }, 0, 0, true), {
       a: sound(1, () => 0.9), b: sound(1, (i) => (i < 100 ? 0.9 : 0)),

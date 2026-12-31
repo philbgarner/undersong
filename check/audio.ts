@@ -1,5 +1,6 @@
 // Renders the engine to samples in a real browser and measures them. Run by scripts/audio-check.mjs.
 import { addRule, addSection, addState, addStem, createCue, createEngine, updateStem, type Cue, type Engine } from '../src/index.ts'
+import { filter } from '../src/effects/effects.ts'
 import { createPattern, encodeLoop, OPUS_RATE, PRESETS, putNote, renderPattern } from '../src/synth/index.ts'
 
 interface Result {
@@ -218,6 +219,24 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const dry = 0.5 / Math.sqrt(3)
     const ok = got[0]! > dry * 1.2 && got[0]! < dry * 1.7 && got[1]! > dry * 0.25 && got[2]! < got[1]! && got[2]! > 0.005 && got[3]! < 0.001 && got[4]! < 1e-4
     return { ok, detail: `with the sound, just after, later, at the end, stopped: ${got.map((one) => one.toFixed(4)).join(', ')}` }
+  },
+  async 'filters sound the same in the engine and in a composition'() {
+    let seed = 1
+    const noise = buffer(8, (data) => data.forEach((_, i) => (data[i] = (seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5)))
+    const cue = updateStem(together(['a']), 'a', { lowCut: 300, highCut: 2500 })
+    const sound = await render(cue, { a: noise }, 3)
+    const expected = filter(filter(noise.getChannelData(0), RATE, 'lowCut', 300), RATE, 'highCut', 2500)
+    let off = 0
+    for (let i = 0; i < 2 * RATE; i++) off = Math.max(off, Math.abs((sound[START * RATE + i] ?? 0) - (expected[i] ?? 0)))
+    return { ok: off < 1e-4, detail: `off by ${off.toExponential(1)}` }
+  },
+  async 'moving a filter, or taking it away, makes no click'() {
+    const tone = buffer(8, (data) => data.forEach((_, i) => (data[i] = 0.5 * Math.sin((2 * Math.PI * 100 * i) / RATE))))
+    const plain = together(['a'])
+    const cut = (highCut: number): Moment[1] => (engine) => engine.setCue(updateStem(plain, 'a', { highCut }))
+    const step = biggestStep(await render(plain, { a: tone }, 4, [[1, cut(5000)], [1.5, cut(150)], [2, cut(2000)], [2.5, cut(20_000)]]))
+    // The tone itself moves by 0.007 a sample.
+    return { ok: step < 0.02, detail: `biggest step ${step.toFixed(4)}` }
   },
   async 'a stem without effects is the same next to one that has them'() {
     const plain = together(['a'])

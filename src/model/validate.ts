@@ -6,6 +6,8 @@ export const ECHO_BEATS = { min: 0.125, max: 4 }
 /** With more, the repeats would hardly end. */
 export const ECHO_REPEAT_MAX = 0.8
 export const REVERB_SECONDS = { min: 0.2, max: 8 }
+/** What can be heard. A filter at the end of it takes nothing away. */
+export const FILTER_HERTZ = { min: 20, max: 20_000 }
 
 const isVolume = (value: number) => Number.isFinite(value) && value >= 0
 const isAmount = (value: number | undefined) => value === undefined || (value >= 0 && value <= 1)
@@ -50,6 +52,9 @@ export function validateCue(cue: Cue): string[] {
   }
   for (const stem of cue.stems) {
     check(isVolume(stem.volume), `The volume of stem "${stem.name}" must be 0 or more`)
+    for (const [name, value] of [['low cut', stem.lowCut], ['high cut', stem.highCut]] as const) {
+      check(value === undefined || isWithin(value, FILTER_HERTZ), `The ${name} of stem "${stem.name}" must be from ${FILTER_HERTZ.min} to ${FILTER_HERTZ.max} Hz`)
+    }
     check(isAmount(stem.echo), `The echo of stem "${stem.name}" must be from 0 to 1`)
     check(isAmount(stem.reverb), `The reverb of stem "${stem.name}" must be from 0 to 1`)
     inSection(`Stem "${stem.name}"`, stem.section)

@@ -116,6 +116,8 @@ const readStem = (from: Fields, where: string): Stem => ({
   assetId: text(from, 'assetId', where),
   volume: number(from, 'volume', where),
   ...optional(from, 'section', where, text),
+  ...optional(from, 'lowCut', where, number),
+  ...optional(from, 'highCut', where, number),
   ...optional(from, 'echo', where, number),
   ...optional(from, 'reverb', where, number),
 })

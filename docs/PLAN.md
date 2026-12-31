@@ -10,6 +10,7 @@
 4. **Making loops,** before the rule editor:
    - Find BPM (done): the studio suggests tempos from the lengths of the files.
    - Echo and reverb (done): an amount per stem, and one echo and one room per cue.
+   - Low cut and high cut (done): two filters per stem, which compositions use too.
    - A synth in the library and a note grid in the studio (done): its loops are ordinary stems. The presets still need a composer's ear.
    - Chords in the key of a loop, an envelope that can be drawn, and a short piece of any sound as the wave (done).
    - Compositions (done): stems put together bar by bar into one longer loop, which is a stem again. Not yet: a composition in another one.

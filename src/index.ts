@@ -1,6 +1,6 @@
 export * from './model/types.ts'
 export * from './model/ops.ts'
-export { BPM_MAX, BPM_MIN, ECHO_BEATS, ECHO_REPEAT_MAX, REVERB_SECONDS, validateCue } from './model/validate.ts'
+export { BPM_MAX, BPM_MIN, ECHO_BEATS, ECHO_REPEAT_MAX, FILTER_HERTZ, REVERB_SECONDS, validateCue } from './model/validate.ts'
 export { barSeconds, barStart, beatSeconds, fitLength, guessGrids, nextBoundary, positionAt, type Fit, type GridGuess, type Position } from './engine/clock.ts'
 export type { Pending } from './engine/lane.ts'
 export {
@@ -19,4 +19,4 @@ export {
   parseProject, PROJECT_VERSION, serializeProject, uniqueFileName, validateProject, type Asset, type Project,
 } from './model/project.ts'
 export { packProject, PROJECT_EXTENSION, SETTINGS_EXTENSION, unpackProject } from './files/projectFile.ts'
-export { DEFAULT_ECHO, DEFAULT_REVERB, type Stereo } from './effects/effects.ts'
+export { DEFAULT_ECHO, DEFAULT_REVERB, type FilterKind, type Filters, type Stereo } from './effects/effects.ts'

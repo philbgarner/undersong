@@ -1,6 +1,7 @@
-// Echo and reverb as plain calculations. The engine builds the same echo from audio nodes and plays reverbImpulse, and
+// Filters, echo and reverb as plain calculations. The engine builds the same filters and echo from audio nodes and plays reverbImpulse, and
 // the synth runs these over its samples, so both sound alike.
-import type { Echo, Reverb } from '../model/types.ts'
+import type { Echo, Reverb, Stem } from '../model/types.ts'
+import { FILTER_HERTZ } from '../model/validate.ts'
 
 export const DEFAULT_ECHO: Echo = { beats: 0.75, repeat: 0.4 }
 export const DEFAULT_REVERB: Reverb = { seconds: 2 }
@@ -111,4 +112,39 @@ function roomLevel(sampleRate: number, seconds: number): number {
 /** Only the reverb, without the sound itself. As long as the input, which is one channel. */
 export function reverb(input: Float32Array, sampleRate: number, seconds: number): Stereo {
   return scale(both(input, sampleRate, seconds), roomLevel(sampleRate, seconds))
+}
+
+export type FilterKind = 'lowCut' | 'highCut'
+export type Filters = Pick<Stem, FilterKind>
+
+/** The filters that take something away, with their frequency. */
+export function activeFilters({ lowCut = FILTER_HERTZ.min, highCut = FILTER_HERTZ.max }: Filters): [FilterKind, number][] {
+  return [
+    ...(lowCut > FILTER_HERTZ.min ? [['lowCut', lowCut] as [FilterKind, number]] : []),
+    ...(highCut < FILTER_HERTZ.max ? [['highCut', highCut] as [FilterKind, number]] : []),
+  ]
+}
+
+/** No bump at the frequency itself. In decibels, as browsers want it. */
+export const FILTER_Q = 20 * Math.log10(Math.SQRT1_2)
+/** How long the lowest filter remembers what came before, in seconds. */
+export const FILTER_MEMORY = 0.25
+
+/** 12 dB less for every octave further, as the BiquadFilterNode of a browser does it. As long as the input. */
+export function filter(input: Float32Array, sampleRate: number, kind: FilterKind, hertz: number): Float32Array {
+  const angle = 2 * Math.PI * Math.min(0.499, hertz / sampleRate)
+  const cos = Math.cos(angle)
+  const alpha = Math.sin(angle) * Math.SQRT1_2
+  const side = (kind === 'highCut' ? 1 - cos : 1 + cos) / 2 / (1 + alpha)
+  const middle = kind === 'highCut' ? 2 * side : -2 * side
+  const [back1, back2] = [(-2 * cos) / (1 + alpha), (1 - alpha) / (1 + alpha)]
+  const out = new Float32Array(input.length)
+  let [in1, in2, out1, out2] = [0, 0, 0, 0]
+  for (let i = 0; i < input.length; i++) {
+    const value = input[i] as number
+    const next = side * value + middle * in1 + side * in2 - back1 * out1 - back2 * out2
+    ;[in2, in1, out2, out1] = [in1, value, out1, next]
+    out[i] = next
+  }
+  return out
 }

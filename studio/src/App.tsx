@@ -9,7 +9,7 @@ import { Dialog, Panel } from './frames.ts'
 import { CompositionEditor } from './CompositionEditor.tsx'
 import { EffectsDialog } from './EffectsDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
-import { areaList, areasFor, MODE_FADE, compositionsWith, doubled, isMade, stemLabel, stemSource, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, compositionsWith, doubled, hasEffects, isMade, stemLabel, stemSource, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
@@ -166,7 +166,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
   const items = useMemo<ListItem[]>(
     () => [
       ...(isMade(stem) ? [{ id: 'notes', label: stem.pattern ? 'Notes...' : 'Composition...' }, { id: 'save', label: 'Save as ogg', disabled: loading }] : []),
-      { id: 'effects', label: 'Effects...', glyph: stem.echo > 0 || stem.reverb > 0 ? '✓' : ' ' },
+      { id: 'effects', label: 'Effects...', glyph: hasEffects(stem) ? '✓' : ' ' },
     ],
     [stem, loading],
   )

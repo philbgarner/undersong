@@ -29,14 +29,14 @@ export function InstrumentDialog({ open, name, instrument, onChange, onClose }: 
       <Scroll height={Math.min(SETTINGS.length + 1, rows - 6)}>
         <Column width="fill">
           <Row gap={1}>
-            <Label width={18}>Wave</Label>
+            <Label width={20}>Wave</Label>
             <Dropdown width={22} items={instrument.tone ? ALL_WAVES : WAVE_ITEMS} value={instrument.wave} onChange={(id) => onChange({ wave: id as Wave }, 'wave')} />
           </Row>
           {SETTINGS.map((setting) => (
             <Row key={setting.key} gap={1}>
-              <Label width={18}>{setting.label}</Label>
+              <Label width={20}>{setting.label}</Label>
               <Slider
-                width={38} min={0} max={1} step={0.01} value={toSlider(setting, instrument[setting.key])}
+                width={36} min={0} max={1} step={0.01} value={toSlider(setting, instrument[setting.key])}
                 format={(at) => setting.format(fromSlider(setting, at))}
                 onChange={(at) => onChange({ [setting.key]: fromSlider(setting, at) }, setting.key)}
               />

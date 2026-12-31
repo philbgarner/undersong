@@ -229,6 +229,22 @@ describe('effects', () => {
     expect(context.effects).toHaveLength(made)
   })
 
+  it('filters are made only where they take something away, and follow edits', () => {
+    engine.setCue(updateStem(updateStem(areas(), 'bass', { highCut: 800 }), 'drums', { lowCut: 20, highCut: 20_000 }))
+    engine.start()
+    expect(context.filters.map(({ type, frequency }) => [type, frequency.value])).toEqual([['lowpass', 800]])
+    const { length } = context.sources
+    engine.setCue(updateStem(areas(), 'bass', { highCut: 500 }))
+    expect(context.sources).toHaveLength(length)
+    expect(context.filters[0]!.frequency.calls.at(-1)).toMatchObject({ kind: 'target', value: 500 })
+    // Another filter needs another chain, and so does none.
+    engine.setCue(updateStem(areas(), 'bass', { highCut: 500, lowCut: 100 }))
+    expect(context.filters.map(({ type }) => type)).toEqual(['lowpass', 'highpass', 'lowpass'])
+    engine.setCue(areas())
+    expect(context.filters).toHaveLength(3)
+    expect(context.sources).toHaveLength(length + 2)
+  })
+
   it('are made anew for other settings', () => {
     engine.setCue(updateStem(areas(), 'drums', { echo: 0.5 }))
     engine.start()

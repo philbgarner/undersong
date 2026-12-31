@@ -2,8 +2,8 @@
 // adds its stems to the others, or its stems take the place of what played.
 import { patternSeconds, PRESETS, removeTrack, usedAssets, type Composition, type Pattern } from '../../src/synth/index.ts'
 import {
-  addRule, addSection, addState, addStem, createCue, DEFAULT_ECHO, DEFAULT_REVERB, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
-  type Echo, type Project, type Quantize, type Reverb, type Stem,
+  addRule, addSection, addState, addStem, createCue, DEFAULT_ECHO, DEFAULT_REVERB, FILTER_HERTZ, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
+  type Echo, type Filters, type Project, type Quantize, type Reverb, type Stem,
 } from '../../src/index.ts'
 
 /** Its number, from "1". A game's areas go by it, so it never changes. */
@@ -27,6 +27,9 @@ export interface BenchStem {
   /** How much of it goes into the echo and the reverb, from 0 to 1. */
   echo: number
   reverb: number
+  /** In hertz. Left out: nothing is cut. */
+  lowCut?: number
+  highCut?: number
   /** The notes of a loop that was made here. */
   pattern?: Pattern
   /** The stems it is a mix of, and when each is heard. */
@@ -98,8 +101,17 @@ export function benchCue(bench: Bench): Cue {
   }
 }
 
-const cueStem = ({ id, name, volume, echo, reverb }: BenchStem, section?: string): Stem => ({
+/** Only the filters that take something away. */
+const filtersOf = ({ lowCut = FILTER_HERTZ.min, highCut = FILTER_HERTZ.max }: { lowCut?: number | undefined; highCut?: number | undefined }): Filters => ({
+  ...(lowCut > FILTER_HERTZ.min ? { lowCut } : {}),
+  ...(highCut < FILTER_HERTZ.max ? { highCut } : {}),
+})
+
+export const hasEffects = (stem: BenchStem) => stem.echo > 0 || stem.reverb > 0 || Object.keys(filtersOf(stem)).length > 0
+
+const cueStem = ({ id, name, volume, echo, reverb, lowCut, highCut }: BenchStem, section?: string): Stem => ({
   id, name, volume, assetId: id,
+  ...filtersOf({ lowCut, highCut }),
   ...(section === undefined ? {} : { section }),
   ...(echo > 0 ? { echo } : {}),
   ...(reverb > 0 ? { reverb } : {}),
@@ -220,9 +232,9 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
     const place = mode === 'loops' ? section : cue.states.find((state) => Object.hasOwn(state.mix, stem))?.id
     return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? 'never')
   }
-  const stems = cue.stems.map(({ id, name, volume, section, echo = 0, reverb = 0 }): BenchStem => {
+  const stems = cue.stems.map(({ id, name, volume, section, echo = 0, reverb = 0, lowCut, highCut }): BenchStem => {
     const { pattern, composition, file } = project.assets.find((asset) => asset.id === id) ?? {}
-    return { id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section), echo, reverb, ...(pattern ? { pattern } : composition ? { composition } : { file }) }
+    return { id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : composition ? { composition } : { file }) }
   })
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
   const bench: Bench = {
@@ -234,7 +246,7 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
     const [only] = parseProject(serializeProject(one)).cues
     const { echo = DEFAULT_ECHO, reverb = DEFAULT_REVERB, stems = [], ...rest } = only ?? {}
     // What is left out is the same as the default written out.
-    const all = stems.map(({ echo: sent = 0, reverb: wet = 0, ...stem }) => ({ ...stem, sent, wet })).sort((a, b) => (a.id < b.id ? -1 : 1))
+    const all = stems.map(({ echo: sent = 0, reverb: wet = 0, lowCut, highCut, ...stem }) => ({ ...stem, sent, wet, cuts: filtersOf({ lowCut, highCut }) })).sort((a, b) => (a.id < b.id ? -1 : 1))
     return JSON.stringify({ ...rest, id: '', echo, reverb, stems: all })
   }
   if (inOrder(benchProject(bench)) !== inOrder(project)) throw new Error('It has rules or states that the studio can\'t show yet')

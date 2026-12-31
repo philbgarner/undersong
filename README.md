@@ -56,14 +56,15 @@ cue = addState(cue, { id: 'base', name: 'Base', section: 'calm' })
   mid-bar, as far into its first bar as the music is, so the beat goes on.
 - `fade` is a crossfade here. Keep it short, about 0.02: the first beat of the new section is under it.
 
-## Echo and reverb
+## Filters, echo and reverb
 
 ```ts
+cue = updateStem(cue, 'flute', { lowCut: 200, highCut: 4000 })               // in hertz: takes away what is below and above
 cue = updateStem(cue, 'flute', { echo: 0.3, reverb: 0.5 })                 // how much of it goes in, from 0 to 1
 cue = { ...cue, echo: { beats: 0.75, repeat: 0.4 }, reverb: { seconds: 3 } } // the same for every stem of the cue
 ```
 
-Both come after the fades, so they ring on when a stem or a section goes. A cue whose stems use none costs nothing extra.
+Echo and reverb come after the filters and the fades, so they ring on when a stem or a section goes. A cue whose stems use none costs nothing extra.
 
 ## Making loops
 

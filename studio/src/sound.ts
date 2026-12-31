@@ -15,7 +15,7 @@ export interface Setting {
 
 export const percent = (value: number) => `${Math.round(value * 100)}%`
 export const time = (value: number) => (value < 1 ? `${Math.round(value * 1000)} ms` : `${value.toFixed(1)} s`)
-const hertz = (value: number) => (value < 1000 ? `${Math.round(value)} Hz` : `${(value / 1000).toFixed(1)} kHz`)
+export const hertz = (value: number) => (value < 1000 ? `${Math.round(value)} Hz` : `${(value / 1000).toFixed(1)} kHz`)
 const semitones = (value: number) => `${Math.round(value * 100) / 100} st`
 
 const setting = (key: NumberKey, label: string, format: Setting['format'], byRatio = false): Setting => ({ key, label, format, byRatio })
@@ -31,8 +31,8 @@ export const SETTINGS: readonly Setting[] = [
   setting('decay', 'Fall', time, true),
   setting('sustain', 'Held volume', percent),
   setting('release', 'Fade out', time, true),
-  setting('cutoff', 'High cut', hertz, true),
-  setting('lowCut', 'Low cut', hertz, true),
+  setting('cutoff', 'High cut (low-pass)', hertz, true),
+  setting('lowCut', 'Low cut (high-pass)', hertz, true),
   setting('resonance', 'Ringing', percent),
   setting('sweep', 'High cut falls by', (value) => `${value.toFixed(1)} oct`),
   setting('sweepTime', 'In', time, true),

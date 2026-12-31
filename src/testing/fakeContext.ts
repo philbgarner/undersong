@@ -76,6 +76,12 @@ export class FakeContext {
     this.effects.push('convolver')
     return { buffer: null, normalize: true, connect: <T>(node: T) => node, disconnect() {} }
   }
+  readonly filters: { type: string; frequency: FakeParam }[] = []
+  createBiquadFilter() {
+    const filter = { type: '', frequency: new FakeParam(), Q: new FakeParam(), connect: <T>(node: T) => node, disconnect() {} }
+    this.filters.push(filter)
+    return filter
+  }
   createIIRFilter = () => ({ connect: <T>(node: T) => node, disconnect() {} })
   createBufferSource() {
     const source = new FakeSource()

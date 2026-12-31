@@ -1,4 +1,6 @@
-import { DEFAULT_ECHO, DEFAULT_REVERB, echoDamping, echoRepeats, reverbImpulse } from '../effects/effects.ts'
+import {
+  activeFilters, DEFAULT_ECHO, DEFAULT_REVERB, echoDamping, echoRepeats, FILTER_Q, reverbImpulse, type FilterKind,
+} from '../effects/effects.ts'
 import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, resolveSection, type Direction } from '../model/director.ts'
 import type { Cue, Rule, Stem } from '../model/types.ts'
 import { validateCue } from '../model/validate.ts'
@@ -17,6 +19,8 @@ const SEEK_FADE = 0.003
 const SEAM = 0.005
 /** The time constant for volumes that move outside the lanes. */
 const SMOOTHING = 0.005
+/** The same for the frequencies of filters. */
+const FILTER_SMOOTHING = 0.02
 /** The fade after an edit of the cue. */
 const EDIT_FADE = 0.05
 
@@ -122,6 +126,8 @@ export interface Engine {
 interface Voice {
   assetId: string
   source: AudioBufferSourceNode
+  /** Only those that take something away. */
+  filters: Map<FilterKind, BiquadFilterNode>
   /** Follows the lane. */
   fader: GainNode
   /** The stem's own volume. */
@@ -367,13 +373,23 @@ export function createEngine(options: EngineOptions = {}): Engine {
     source.loop = true
     source.loopStart = 0
     source.loopEnd = seconds
-    source.connect(fader).connect(trim).connect(part.gain)
+    const filters = new Map<FilterKind, BiquadFilterNode>()
+    let last: AudioNode = source
+    for (const [kind, hertz] of activeFilters(stem)) {
+      const filter = context.createBiquadFilter()
+      filter.type = kind === 'lowCut' ? 'highpass' : 'lowpass'
+      filter.frequency.value = hertz
+      filter.Q.value = FILTER_Q
+      last = last.connect(filter)
+      filters.set(kind, filter)
+    }
+    last.connect(fader).connect(trim).connect(part.gain)
 
     // Together with its part. One that comes later begins as far into its loop as if it had been there all along.
     const time = now()
     const at = Math.max(part.begin, toFrame(time + LEAD))
     source.start(at, Math.max(0, toFrame((at - part.origin) % seconds)))
-    const voice: Voice = { assetId: stem.assetId, source, fader, trim, sends: new Map() }
+    const voice: Voice = { assetId: stem.assetId, source, filters, fader, trim, sends: new Map() }
     part.voices.set(stem.id, voice)
     syncSends(playing, stem, part, voice, true)
     if (at === part.begin) trim.gain.value = stem.volume
@@ -476,7 +492,14 @@ export function createEngine(options: EngineOptions = {}): Engine {
     for (const part of allParts()) {
       for (const stem of cue.stems) {
         if ((stem.section ?? null) !== part.section) continue
-        const voice = part.voices.get(stem.id)
+        const filters = activeFilters(stem)
+        let voice = part.voices.get(stem.id)
+        if (voice && (voice.filters.size !== filters.length || !filters.every(([kind]) => voice?.filters.has(kind)))) {
+          // With other filters it needs another chain. The old voice fades out under the new one.
+          stopVoice(part, stem.id)
+          voice = undefined
+        }
+        for (const [kind, hertz] of filters) voice?.filters.get(kind)?.frequency.setTargetAtTime(hertz, now(), FILTER_SMOOTHING)
         if (!voice) startVoice(cue, stem, part)
         else {
           voice.trim.gain.setTargetAtTime(stem.volume, now(), SMOOTHING)
