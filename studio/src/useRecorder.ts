@@ -47,7 +47,7 @@ export function useRecorder({ isOn, bpm, beatsPerBar, stepsPerBeat, total, part,
   const write = (done: readonly Take[]) => {
     const [first] = done
     if (!first) return
-    const early = Math.round(first.begin) - first.note.step
+    const early = Math.max(0, Math.round(first.begin)) - first.note.step
     const began = first.at - (first.begin - early) * stepSeconds
     if (Math.abs(began - round.current.at) > SAME_ROUND) round.current = { id: round.current.id + 1, at: began }
     onWrite(done.map(({ note }) => note), `round-${round.current.id}`)
@@ -57,7 +57,7 @@ export function useRecorder({ isOn, bpm, beatsPerBar, stepsPerBeat, total, part,
   const look = useEffectEvent((): boolean => {
     const { time } = playedNow(beatsPerBar)
     // Written before the playhead is past it, a note would be heard once more in this round.
-    const isOver = ({ begin, at, isHeld, note }: Take) => !isOn || (!isHeld && begin + (time - at) / stepSeconds >= Math.round(begin) + note.length)
+    const isOver = ({ begin, at, isHeld, note }: Take) => !isOn || (!isHeld && begin + (time - at) / stepSeconds >= Math.max(0, Math.round(begin)) + note.length)
     const done = takes.filter(isOver)
     if (done.length > 0) {
       write(done)
@@ -84,9 +84,10 @@ export function useRecorder({ isOn, bpm, beatsPerBar, stepsPerBeat, total, part,
     notes: useMemo(() => takes.map(({ note }) => note), [takes]),
     /** A key went down. The function it returns is for when it comes up. */
     begin(pitch: number): () => void {
-      const { beats, time: at } = playedNow(beatsPerBar)
-      if (!isOn || beats === null) return () => {}
-      const key = { id: count.current++, pitch, begin: (beats * stepsPerBeat) % total, at }
+      const { beats, time: at, countIn } = playedNow(beatsPerBar)
+      // While it is counted in, only a key that comes a little early is meant for the first step.
+      if (!isOn || beats === null || countIn * stepsPerBeat > 0.5) return () => {}
+      const key = { id: count.current++, pitch, begin: ((beats * stepsPerBeat) % total) - countIn * stepsPerBeat, at }
       setTakes((old) => [...old, { ...key, isHeld: true, note: noteOf(key, at) }])
       return () => {
         const { time } = playedNow(beatsPerBar)

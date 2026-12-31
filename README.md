@@ -39,6 +39,7 @@ engine.send('leave', 'crypt')               // and goes again
 Events count while the music is stopped too, so it starts in the right state. `reset()` forgets them.
 
 For an editor, `engine.seek(beat)` goes to a beat of the loop, and `engine.setRange({ from, to })` repeats only those beats.
+To play along, `engine.start({ countIn: 4 })` counts four beats before the music, and `engine.setClick(0.5)` clicks on every beat.
 
 ## Sections
 
@@ -169,6 +170,7 @@ A test bench: drop files in, choose which area each one plays in, and press the 
 Without files, make loops there: pick a sound and click notes into a grid. The pencil (B) writes them, the arrow (V) selects and moves them.
 The keys A to ' and the row above play the sound like a piano, and Z and X change the octave.
 With Record on, on the tab Keys, what you play while the loop plays is written into it as notes.
+A click gives the beat there, and a bar is counted in before a recording starts. Both can be switched off.
 Space plays and stops. Every slider has its value beside it, which can be typed.
 "New arrangement" puts stems together bar by bar into one longer piece. A stem of an area is heard in it only while that area is on.
 

@@ -6,7 +6,8 @@ import type { Note } from './types.ts'
  * comes just before the end is meant for the start of the next round.
  */
 export function performedNote(pitch: number, begin: number, end: number, { from, to }: { from: number; to: number }): Note {
-  const near = Math.round(begin)
+  // One just before the very start, after a count-in, is meant for it too.
+  const near = Math.max(0, Math.round(begin))
   const step = near >= to ? from : near
   return { step, length: Math.max(1, Math.min(to - step, Math.round(end) - near)), pitch, volume: 1 }
 }

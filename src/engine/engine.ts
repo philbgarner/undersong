@@ -1,4 +1,5 @@
 import { activeFilters, echoDamping, echoRepeats, FILTER_Q, reverbImpulse, type FilterKind, type Room, type Stereo } from '../effects/effects.ts'
+import { clickTrack } from '../effects/click.ts'
 import { tailRing } from '../effects/tail.ts'
 import { barGate, concerns, playedStems, resolvePlayed, ringBars, type PlayedStem } from '../model/arrangement.ts'
 import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, resolveSection, type Direction } from '../model/director.ts'
@@ -34,6 +35,8 @@ export interface BeatRange {
 
 /** What rings on is let in this much before the round it belongs to, so that none of it is lost. */
 const RING_LEAD = 0.001
+/** How loud a count-in is when there is no click otherwise. */
+const COUNT_VOLUME = 0.5
 /** Below this, nothing of a loop rings on past its end. */
 const RING_LEAST = 1e-4
 /** How many gates and rooms are kept to be used again. */
@@ -94,6 +97,8 @@ export interface EngineSnapshot {
   time: number
   /** In the loop of the section, or of the cue when no section plays. Null when not playing. In a range, `loop` stays 0. */
   position: Position | null
+  /** Beats until the music begins, not always a whole number. Null when nothing is counted in: `position` waits meanwhile. */
+  countIn: number | null
   /** The length of that loop, also when not playing. */
   bars: number
   /** The id of the section that plays, or null. */
@@ -116,8 +121,13 @@ export interface Engine {
   removeAudio(assetId: string): void
   /** Also for edits while playing: only a new BPM or bar length starts the music again. Throws on a cue that validateCue rejects. */
   setCue(cue: Cue): void
-  /** Call it from a click or key press the first time: browsers allow no sound before that. */
-  start(): void
+  /**
+   * Call it from a click or key press the first time: browsers allow no sound before that. With `countIn`, so many beats of a click
+   * come before the music. Going to another place, or another tempo, ends the count.
+   */
+  start(options?: { countIn?: number }): void
+  /** How loud a click on every beat is, from 0, while the music plays. For playing along in an editor. Default 0: none. */
+  setClick(volume: number): void
   /** Goes to a beat of the loop, counted from 0. While stopped, start() begins there, and each time after that too. */
   seek(beat: number): void
   /**
@@ -210,6 +220,8 @@ interface Playback {
   start: number
   /** When the first sound was to be heard. */
   begin: number
+  /** How many beats were counted in. */
+  countIn: number
   /** The stems without a section. */
   base: Part
   current: Part | null
@@ -242,6 +254,9 @@ export function createEngine(options: EngineOptions = {}): Engine {
   let range: BeatRange | null = null
   /** By what they are set to. Only those that a stem uses, and only while the music plays. */
   let effects = new Map<string, Effect>()
+  let clickVolume = 0
+  /** The clicks that sound or are to come: those of the count, and those of the music. */
+  let clicks: { source: AudioBufferSourceNode; gain: GainNode; isCount: boolean }[] = []
   let disposed = false
 
   const now = () => context.currentTime
@@ -617,6 +632,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
   }
 
   function stopParts() {
+    stopClicks()
     for (const part of allParts()) for (const id of [...part.voices.keys()]) stopVoice(part, id)
     for (const effect of effects.values()) endEffect(effect)
     effects = new Map()
@@ -758,7 +774,44 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return changes
   }
 
-  function begin(beat = startBeat) {
+  /** Clicks from one beat to another, again and again or, for a count, once. */
+  function startClick(playing: Cue, from: number, to: number, at: number, offset: number, volume: number, isCount: boolean) {
+    const track = clickTrack(playing, from, to, context.sampleRate)
+    const source = context.createBufferSource()
+    source.buffer = context.createBuffer(1, track.length, context.sampleRate)
+    source.buffer.copyToChannel(track, 0)
+    source.loop = !isCount
+    source.loopEnd = (to - from) * beatSeconds(playing)
+    const gain = context.createGain()
+    gain.gain.value = volume
+    source.connect(gain).connect(master)
+    const click = { source, gain, isCount }
+    source.onended = () => {
+      gain.disconnect()
+      clicks = clicks.filter((one) => one !== click)
+    }
+    source.start(at, offset)
+    clicks.push(click)
+  }
+
+  function stopClicks(which: (isCount: boolean) => boolean = () => true) {
+    const time = now()
+    for (const { source, gain } of clicks.filter(({ isCount }) => which(isCount))) {
+      gain.gain.setTargetAtTime(0, time, SMOOTHING)
+      source.stop(time + SMOOTHING * 7)
+    }
+    clicks = clicks.filter(({ isCount }) => !which(isCount))
+  }
+
+  /** The click that goes along with the music. It repeats like a stem of one bar, or like the range. */
+  function clickAlong() {
+    if (!cue || !playback || clickVolume === 0) return
+    const { from, to } = range ?? { from: 0, to: cue.beatsPerBar }
+    const at = Math.max(playback.begin, toFrame(now() + LEAD))
+    startClick(cue, from, to, at, Math.max(0, toFrame((at - playback.start) % ((to - from) * beatSeconds(cue)))), clickVolume, false)
+  }
+
+  function begin(beat = startBeat, countIn = 0) {
     if (!cue) return
     const playing = cue
     resetLanes()
@@ -768,11 +821,13 @@ export function createEngine(options: EngineOptions = {}): Engine {
     const sounds = new Map(heard.map((stem) => [stem.id, prepareSound(playing, stem)] as const))
     for (const stem of heard) if (sounds.get(stem.id)) for (const [key, wanted] of wantedEffects(stem)) effectEntry(playing, key, wanted)
     const time = now()
-    const at = toFrame(time + START_DELAY)
+    const at = toFrame(time + START_DELAY + countIn * beatSeconds(playing))
     const first = range && (beat < range.from || beat >= range.to) ? range.from : beat
     const start = at - (first - (range?.from ?? 0)) * beatSeconds(playing)
     const open = (id: string | null) => openPart(playing, id, start, at, first === 0 ? steadyLane(1) : retarget(steadyLane(0), 1, time, at, SEEK_FADE), sounds)
-    playback = { start, begin: at, base: open(null), current: section === null ? null : open(section), change: null, ending: [] }
+    playback = { start, begin: at, countIn, base: open(null), current: section === null ? null : open(section), change: null, ending: [] }
+    if (countIn > 0) startClick(playing, first - countIn, first, toFrame(time + START_DELAY), 0, clickVolume || COUNT_VOLUME, true)
+    clickAlong()
   }
 
   /** Goes on from another beat, or with another range. */
@@ -930,14 +985,23 @@ export function createEngine(options: EngineOptions = {}): Engine {
       notify()
     },
 
-    start() {
+    start({ countIn = 0 } = {}) {
+      if (!(Number.isFinite(countIn) && countIn >= 0)) throw new Error('A count-in must have 0 beats or more')
       if (disposed) throw new Error('The engine is disposed')
       if (!cue) throw new Error('Set a cue first')
       if (playback) return
       // Not for an offline context, which its owner starts. Until it resumes its time stands still, so everything can be scheduled already.
       if ('close' in context && context.state === 'suspended') void (context as AudioContext).resume()
-      begin()
+      begin(startBeat, countIn)
       notify()
+    },
+
+    setClick(volume) {
+      const next = Math.max(0, volume)
+      if (next === clickVolume) return
+      clickVolume = next
+      stopClicks((isCount) => !isCount)
+      clickAlong()
     },
 
     seek(beat) {
@@ -1018,6 +1082,8 @@ export function createEngine(options: EngineOptions = {}): Engine {
         playing: playback !== null,
         time,
         position: cue && playback ? positionNow(cue, playback) : null,
+        countIn: cue && playback && playback.countIn > 0 && heardTime() < playback.begin
+          ? Math.min(playback.countIn, (playback.begin - heardTime()) / beatSeconds(cue)) : null,
         bars: loop?.grid.bars ?? cue?.bars ?? 1,
         section: playback?.current?.section ?? null,
         nextSection: change ? { to: change.to, at: change.at } : null,

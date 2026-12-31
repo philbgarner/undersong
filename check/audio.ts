@@ -355,6 +355,43 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const off = one.reduce((worst, value, i) => Math.max(worst, Math.abs(value - (two[i] ?? 0))), 0)
     return { ok: off < 1e-6, detail: `off by ${off}` }
   },
+  async 'a count-in comes before the music, and the click stays on the beat'() {
+    const context = new OfflineAudioContext(1, 40 * RATE, RATE)
+    const engine = createEngine({ context, volume: 1 })
+    // 7 beats at 97 BPM never fall on whole samples. The stem is a constant, so that clicks show on top of it.
+    engine.setCue({ ...together(['a'], { bpm: 97, beatsPerBar: 7, bars: 1 }) })
+    const beat = 60 / 97
+    await engine.setAudio('a', buffer(7 * beat, (data) => data.fill(0.001)))
+    engine.setClick(1)
+    engine.start({ countIn: 7 })
+    let [counted, playing] = [-1, -1]
+    void context.suspend(START + 5 * beat).then(async () => {
+      counted = engine.snapshot().countIn ?? -1
+      await context.resume()
+    })
+    void context.suspend(START + 8 * beat).then(async () => {
+      playing = engine.snapshot().countIn ?? 0
+      await context.resume()
+    })
+    // Off for two beats, and on again.
+    const [off, on] = [START + 20.5 * beat, START + 22.5 * beat]
+    for (const [time, volume] of [[off, 0], [on, 1]] as const) void context.suspend(time).then(async () => {
+      engine.setClick(volume)
+      await context.resume()
+    })
+    const sound = (await context.startRendering()).getChannelData(0)
+    const found: number[] = []
+    for (let i = 0; i < sound.length; i++) {
+      if (Math.abs(sound[i] ?? 0) < 0.05) continue
+      found.push(i)
+      i += Math.round(0.1 * RATE)
+    }
+    const wanted = Array.from({ length: Math.ceil((40 - START) / beat) }, (_, n) => n).filter((n) => n !== 21 && n !== 22).map((n) => (START + n * beat) * RATE)
+    const furthest = Math.max(...wanted.map((at, i) => Math.abs((found[i] ?? Infinity) - at)))
+    const silent = Math.abs(value(sound, START + 6.5 * beat))
+    const ok = found.length === wanted.length && furthest < 3 && silent < 1e-6 && value(sound, START + 7.5 * beat) > 5e-4 && Math.abs(counted - 2) < 0.05 && playing === 0
+    return { ok, detail: `${found.length} of ${wanted.length} clicks, at most ${furthest.toFixed(1)} samples off, with ${counted.toFixed(2)} beats to go after 5 of 7` }
+  },
   async 'a range repeats exactly, and seeking lands on the beat'() {
     // Beats 5 to 8 of a 4-bar loop with a click on each beat, louder on beat 5; then on from beat 13 of the whole.
     const audio = buffer(8, (data) => {

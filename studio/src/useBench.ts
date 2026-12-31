@@ -19,6 +19,7 @@ import { LOG_WARNING } from './palettes.ts'
 
 /** More than this between a file and whole bars is worth a warning. In seconds. */
 const OFF_BY = 0.02
+const CLICK_VOLUME = 0.5
 export const START_VOLUME = 0.8
 
 const engine = createEngine({ volume: START_VOLUME })
@@ -544,9 +545,10 @@ export function useBench() {
       log.add('added four loops made with the synth. Edit shows their notes.')
     },
 
-    play() {
+    /** `countIn`: so many beats of a click come first. */
+    play(countIn = 0) {
       engine.seek(caret)
-      engine.start()
+      engine.start({ countIn })
     },
     stop: () => engine.stop(),
     setVolume(volume: number) {
@@ -587,10 +589,13 @@ export function useBench() {
 /** The beats played so far, counted from the start of the loop, or null when nothing plays. */
 export const playedBeats = (beatsPerBar: number): number | null => playedNow(beatsPerBar).beats
 
-/** The same, with the time by the clock of the audio. */
-export function playedNow(beatsPerBar: number): { beats: number | null; time: number } {
-  const { position, bars, time } = engine.snapshot()
-  return { beats: position && (position.loop * bars + position.bar) * beatsPerBar + position.beat + position.phase, time }
+/** A click on every beat while the music plays. */
+export const setClick = (isOn: boolean) => engine.setClick(isOn ? CLICK_VOLUME : 0)
+
+/** The same, with the time by the clock of the audio, and how many beats of a count-in are left. */
+export function playedNow(beatsPerBar: number): { beats: number | null; time: number; countIn: number } {
+  const { position, bars, time, countIn } = engine.snapshot()
+  return { countIn: countIn ?? 0, beats: position && (position.loop * bars + position.bar) * beatsPerBar + position.beat + position.phase, time }
 }
 
 export interface LiveStem {
@@ -606,6 +611,8 @@ export interface Live {
   playing: boolean
   bar: number
   beat: number
+  /** The beats of a count-in that are left, with the one that sounds. Null when the music plays. */
+  countIn: number | null
   /** The length of the loop that plays. */
   bars: number
   stems: Readonly<Record<string, LiveStem>>
@@ -614,12 +621,13 @@ export interface Live {
 export const METER_STEPS = 20
 
 function readLive(bpm: number): Live {
-  const { playing, position, stems, time, bars } = engine.snapshot()
+  const { playing, position, stems, time, bars, countIn } = engine.snapshot()
   const beat = beatSeconds({ bpm, beatsPerBar: 1 })
   return {
     playing,
     bar: position?.bar ?? 0,
     beat: position?.beat ?? 0,
+    countIn: countIn === null ? null : Math.ceil(countIn),
     bars,
     stems: Object.fromEntries(
       [...stems].map(([id, { value, target, pending, resting }]) => [

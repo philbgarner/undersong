@@ -1,5 +1,5 @@
 // The screen where a loop is made: its notes in a grid, and how they sound.
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ListItem } from 'atomic-tui'
 import {
   Button, Checkbox, Column, Dropdown, Label, RadioGroup, Row, Slider, Spacer, Tab, Tabs, TextField, useGrid, useShortcut, useTheme,
@@ -24,7 +24,7 @@ import { SaveButton, type Saving } from './SaveButton.tsx'
 import { ENVELOPES, hertz, percent, presetInstrument, SOFT, time, withLength } from './sound.ts'
 import { ToneDialog, type Source, type SourceChoice } from './ToneDialog.tsx'
 import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
-import { useStep, type Transport } from './useBench.ts'
+import { setClick, useStep, type Transport } from './useBench.ts'
 import { useRecorder } from './useRecorder.ts'
 import { useHistory } from './useHistory.ts'
 import { useStored } from './useStored.ts'
@@ -122,12 +122,15 @@ export interface LoopEditorProps {
   stem: BenchStem
   pattern: Pattern
   playing: boolean
+  /** The beats of a count-in that are left, or null. */
+  countIn: number | null
   loading: boolean
   withOthers: boolean
   onWithOthers(value: boolean): void
   onChange(pattern: Pattern): void
   onRename(name: string): void
-  onPlay(): void
+  /** `countIn`: the beats of a click before it starts. */
+  onPlay(countIn: number): void
   transport: Transport
   saving: Saving
   onCuts(cuts: Filters): void
@@ -201,6 +204,17 @@ export function LoopEditor(props: LoopEditorProps) {
   const from = shownPage * perPage
   const to = Math.min(total, from + perPage)
   const cell = clamp(Math.floor(room / perPage), 1, CELL_MAX)
+
+  const [clicks, setClicks] = useStored('click', ['on', 'off'], 'on')
+  const [counts, setCounts] = useStored('count-in', ['on', 'off'], 'on')
+  // It is there to play along with, so only while the piano is.
+  const isClicking = clicks === 'on' && tab === 'keys'
+  useEffect(() => {
+    setClick(isClicking)
+    return () => setClick(false)
+  }, [isClicking])
+  /** One bar, or two short ones. */
+  const play = () => props.onPlay(isRecording && counts === 'on' ? beatsPerBar * (beatsPerBar < 3 ? 2 : 1) : 0)
 
   const { range, caret } = props.transport
   const marked = range && { from: Math.round(range.from * stepsPerBeat), to: Math.min(total, Math.round(range.to * stepsPerBeat)) }
@@ -308,7 +322,7 @@ export function LoopEditor(props: LoopEditorProps) {
     setMouse('arrow')
     setPicked(notes.map(({ step: at, pitch }) => ({ step: at, pitch })))
   }, { enabled: !isPasting })
-  usePlayKeys(props.onPlay, { withEnter: !isPasting })
+  usePlayKeys(play, { withEnter: !isPasting })
 
   const nameOfPitch = (pitch: number) => drums?.[pitch]?.name ?? pitchName(pitch)
   const piano = usePiano({
@@ -614,9 +628,11 @@ export function LoopEditor(props: LoopEditorProps) {
     : canCopy ? 'Copy takes the marked part. Del removes its notes.'
     : `${TIMELINE_HINT} Copy takes that part.`
   const keysHint = (): string => {
-    if (isRecording && playing) return compact ? 'What you play is written.' : 'What you play is written into the loop, on the nearest steps. Undo takes back one round.'
-    if (isRecording) return compact ? 'Space: start.' : 'Press Space to start the loop, and play along.'
-    if (compact) return isDrums ? 'Each key is a drum.' : 'Z and X: octave.'
+    if (props.countIn !== null) return `Get ready: ${props.countIn}`
+    if (isRecording && playing) return compact ? 'Play now.' : wide ? 'What you play is written into the loop, on the nearest steps. Undo takes back one round.' : 'What you play is written into the loop.'
+    if (isRecording) return compact ? 'Space: start.' : `Press Space to start${counts === 'on' ? '. One bar is counted in' : ''}.`
+    if (compact) return isDrums ? 'Keys are drums.' : 'Z, X: octave.'
+    if (!wide) return isDrums ? 'Each key is a drum.' : 'Z and X go an octave down and up.'
     return `${isDrums ? 'Each key is a drum.' : 'Z and X go an octave down and up.'} Play along to rehearse. Record writes what you play into the loop.`
   }
   // What the notes leave free makes the piano bigger.
@@ -638,7 +654,7 @@ export function LoopEditor(props: LoopEditorProps) {
     <>
       <Panel title="Loop">
         <Row gap={compact ? 1 : 2}>
-          <Button onClick={props.onPlay}>{compact ? (playing ? ' ■ Stop ' : ' ► Play ') : playing ? ' ■ Stop (Space) ' : ' ► Play (Space) '}</Button>
+          <Button onClick={play}>{compact ? (playing ? ' ■ Stop ' : ' ► Play ') : playing ? ' ■ Stop (Space) ' : ' ► Play (Space) '}</Button>
           <TextField width={compact ? 14 : 24} maxLength={60} placeholder={stemSource(stem)} value={stem.name} onChange={props.onRename} />
           <Checkbox value={props.withOthers} onChange={props.onWithOthers}>{compact ? 'with others' : 'with the other stems'}</Checkbox>
           <Spacer />
@@ -794,6 +810,8 @@ export function LoopEditor(props: LoopEditorProps) {
             <Piano piano={piano} rows={tabRows - 3} isKit={isDrums} nameOf={(key) => pianoName(key, piano.start, drums?.length ?? null, nameOfPitch)} />
             <Row gap={1}>
               <Button style={isRecording ? active : undefined} onClick={() => setRecording(!isRecording)}>{isRecording ? ' ● Recording (R) ' : ' ○ Record (R) '}</Button>
+              <Checkbox value={clicks === 'on'} onChange={(next) => setClicks(next ? 'on' : 'off')}>click</Checkbox>
+              <Checkbox value={counts === 'on'} onChange={(next) => setCounts(next ? 'on' : 'off')}>count-in</Checkbox>
               <Label>{keysHint()}</Label>
             </Row>
           </Tab>

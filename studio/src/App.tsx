@@ -256,9 +256,9 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   )
 
   const isFull = useSyncExternalStore(watchFull, () => document.fullscreenElement !== null)
-  const toggle = live.playing ? bench.stop : bench.play
+  const toggle = (countIn = 0) => (live.playing ? bench.stop() : bench.play(countIn))
   // An editor has keys of its own for that.
-  usePlayKeys(toggle, { enabled: !empty && !edited })
+  usePlayKeys(() => toggle(), { enabled: !empty && !edited })
 
   const menus: BarMenu[] = [
     {
@@ -318,7 +318,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     loop: () => setPicking(true),
     arrange: bench.newArrangement,
     demo: bench.addDemo,
-    play: toggle,
+    play: () => toggle(),
     reset: bench.reset,
     tour: tour.start,
     light: () => colours.setMode(colours.mode === 'light' ? 'dark' : 'light'),
@@ -409,7 +409,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     <>
       <Panel title="undersong studio">
         <Row gap={2}>
-          <Button disabled={empty} onClick={toggle}>
+          <Button disabled={empty} onClick={() => toggle()}>
             {live.playing ? ' ■ Stop (Space) ' : ' ► Play (Space) '}
           </Button>
           <Label>{roomy ? 'Project name' : 'Name'}</Label>
@@ -481,14 +481,14 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       key={edited.id} bench={bench.bench} stem={edited} arrangement={edited.arrangement} playing={live.playing} loading={loading}
       onChange={(arrangement) => bench.changeArrangement(edited.id, arrangement)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
-      onPlay={toggle} transport={bench.transport}
+      onPlay={() => toggle()} transport={bench.transport}
       saving={savingFor(edited.id)}
       onDone={() => bench.edit(null)}
     />
   )
   const editor = arranger || edited?.pattern && (
     <LoopEditor
-      key={edited.id} bench={bench.bench} stem={edited} pattern={edited.pattern} playing={live.playing} loading={loading}
+      key={edited.id} bench={bench.bench} stem={edited} pattern={edited.pattern} playing={live.playing} countIn={live.countIn} loading={loading}
       withOthers={bench.withOthers} onWithOthers={bench.setWithOthers}
       onChange={(pattern) => bench.changePattern(edited.id, pattern)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
