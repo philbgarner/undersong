@@ -12,6 +12,7 @@
    - Echo and reverb (done): an amount per stem, and one echo and one room per cue.
    - A synth in the library and a note grid in the studio (done): its loops are ordinary stems. The presets still need a composer's ear.
    - Chords in the key of a loop, an envelope that can be drawn, and a short piece of any sound as the wave (done).
+   - Compositions (done): stems put together bar by bar into one longer loop, which is a stem again. Not yet: a composition in another one.
    - Saving them as ogg (done): measured in Chromium only. Other browsers get WAV if they have no Opus encoder.
 5. **ac-dc-edit:** a music panel there, and the runtime sending its events here. An area trigger there reports `leave` only when a link listens
    to it, so either the runtime changes or levels use a Broadcast for each.

@@ -4,10 +4,10 @@ import {
   beatSeconds, createEngine, fitLength, packProject, PROJECT_EXTENSION, serializeProject, SETTINGS_EXTENSION, uniqueFileName, uniqueId,
   unpackProject, type Changes,
 } from '../../src/index.ts'
-import { createPattern, renderNote, type Instrument, type Pattern, type Preset } from '../../src/synth/index.ts'
+import { createComposition, createPattern, renderNote, type Composition, type Instrument, type Pattern, type Preset } from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
 import {
-  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, projectBench, stemLabel, withDurations, type Area, type Bench,
+  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, stemLabel, withDurations, withoutStem, type Area, type Bench,
   type BenchStem,
 } from './bench.ts'
 import { demoLoops } from './demoLoops.ts'
@@ -34,7 +34,7 @@ const LOOP_VOLUME = 0.7
 
 const inWords = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const loops = createLoops(engine, sources, (id, error) => log.add(`The loop "${id}" can't be made: ${inWords(error)}`, WARNING))
+const loops = createLoops(engine, sources, (id, error) => log.add(`"${id}" can't be made: ${inWords(error)}`, WARNING))
 
 /** Ends the notes that are tried out now. */
 let hush = () => {}
@@ -104,16 +104,18 @@ export function useBench() {
   const [saved, setSaved] = useState(bench)
   /** What is to replace this project, once the user agrees to lose what is there. */
   const [waiting, setWaiting] = useState<File | 'new' | null>(null)
-  /** The loop whose notes are on the screen. */
+  /** The loop or composition that is on the screen. */
   const [editing, setEditing] = useState<string | null>(null)
   const [withOthers, setWithOthers] = useState(true)
-  const edited = bench.stems.find((stem) => stem.id === editing && stem.pattern)
+  const edited = bench.stems.find((stem) => stem.id === editing && isMade(stem))
   const editedId = edited?.id
+  // A composition has the others in it.
+  const hearOthers = withOthers && !edited?.composition
   const unsaved = bench !== saved && (bench.stems.length > 0 || bench.credits.trim() !== '')
 
   useEffect(
-    () => engine.setCue(benchCue(editedId === undefined ? bench : editingBench(bench, editedId, withOthers))),
-    [bench, editedId, withOthers],
+    () => engine.setCue(benchCue(editedId === undefined ? bench : editingBench(bench, editedId, hearOthers))),
+    [bench, editedId, hearOthers],
   )
   useEffect(() => loops.update(bench), [bench])
 
@@ -121,17 +123,17 @@ export function useBench() {
   const changeStem = (id: string, part: Partial<Omit<BenchStem, 'id'>>) =>
     setBench((old) => ({ ...old, stems: old.stems.map((stem) => (stem.id === id ? { ...stem, ...part } : stem)) }))
 
-  /** Adds loops made of notes. Returns the ids. */
-  function addLoops(all: readonly { name: string; pattern: Pattern }[], grid: Partial<Bench> = {}): string[] {
+  /** Adds stems that are made here. Returns the ids. */
+  function addLoops(all: readonly ({ name: string } & ({ pattern: Pattern } | { composition: Composition }))[], grid: Partial<Bench> = {}): string[] {
     const taken = bench.stems.map((stem) => stem.id)
-    const added = all.map(({ name, pattern }, i): BenchStem => {
+    const added = all.map(({ name, ...made }, i): BenchStem => {
       const id = uniqueId(name, taken)
       taken.push(id)
-      return { id, name, duration: 0, volume: LOOP_VOLUME, plays: defaultPlays(bench.stems.length + i), echo: 0, reverb: 0, pattern }
+      return { id, name, duration: 0, volume: 'pattern' in made ? LOOP_VOLUME : 1, plays: defaultPlays(bench.stems.length + i), echo: 0, reverb: 0, ...made }
     })
     setBench((old) => {
       const stems = [...old.stems, ...added]
-      const bars = Math.max(old.stems.length === 0 ? 1 : old.bars, ...all.map(({ pattern }) => pattern.bars))
+      const bars = Math.max(old.stems.length === 0 ? 1 : old.bars, ...all.map((one) => ('pattern' in one ? one.pattern : one.composition).bars))
       return withDurations({ ...old, ...grid, bars, areas: areasFor(stems, old.areas), stems })
     })
     return added.map(({ id }) => id)
@@ -232,7 +234,7 @@ export function useBench() {
 
   const fileName = (extension: string) => uniqueFileName(`${bench.name.trim() || 'music'}${extension}`, [])
 
-  const loopIds = () => bench.stems.filter((stem) => stem.pattern).map(({ id }) => id)
+  const loopIds = () => bench.stems.filter(isMade).map(({ id }) => id)
 
   async function save() {
     setLoading(true)
@@ -337,7 +339,7 @@ export function useBench() {
     /** The sound of a file, or of a stem by its id. */
     async loadSource(from: string | File): Promise<Source> {
       const stem = typeof from === 'string' ? bench.stems.find(({ id }) => id === from) : undefined
-      if (stem?.pattern) await loops.writeFiles([stem.id])
+      if (stem && isMade(stem)) await loops.writeFiles([stem.id])
       const blob = typeof from === 'string' ? sources.get(from) : from
       if (!blob) throw new Error('its audio is missing')
       return sourceOf(stem ? stemLabel(stem) : (from as File).name, await engine.context.decodeAudioData(await blob.arrayBuffer()))
@@ -349,6 +351,21 @@ export function useBench() {
         bars: Math.max(old.bars, pattern.bars),
         stems: old.stems.map((stem) => (stem.id === id ? { ...stem, pattern } : stem)),
       }))
+    },
+
+    changeComposition(id: string, composition: Composition) {
+      setBench((old) => withDurations({
+        ...old,
+        bars: Math.max(old.bars, composition.bars),
+        stems: old.stems.map((stem) => (stem.id === id ? { ...stem, composition } : stem)),
+      }))
+    },
+
+    /** An empty composition as long as the music, and on the screen at once. */
+    newComposition() {
+      const names = bench.stems.map(({ name }) => name)
+      const [id] = addLoops([{ name: uniqueFileName('Composition', names), composition: createComposition(bench.bars) }])
+      if (id) setEditing(id)
     },
 
     /** A new loop without notes, in the key of the last one, and on the screen at once. */
@@ -365,7 +382,7 @@ export function useBench() {
       engine.removeAudio(id)
       loops.forget(id)
       sources.delete(id)
-      setBench((old) => ({ ...old, stems: old.stems.filter((stem) => stem.id !== id) }))
+      setBench((old) => withoutStem(old, id))
     },
 
     pickFiles: () => pickFiles('audio/*', true, addFiles),
@@ -448,7 +465,7 @@ function readLive(bpm: number): Live {
 }
 
 /** Which step of a loop plays now, or null. */
-export function useStep(pattern: Pattern, beatsPerBar: number): number | null {
+export function useStep(pattern: Pick<Pattern, 'bars' | 'stepsPerBeat'>, beatsPerBar: number): number | null {
   const [step, setStep] = useState<number | null>(null)
   const { bars, stepsPerBeat } = pattern
   useEffect(() => {

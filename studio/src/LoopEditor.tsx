@@ -16,9 +16,9 @@ import { GRID_LABEL, NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts
 import { ENVELOPES, fromSlider, percent, presetInstrument, SOFT, time, toSlider, withLength } from './sound.ts'
 import { ToneDialog, type Source } from './ToneDialog.tsx'
 import { useStep } from './useBench.ts'
+import { useHistory } from './useHistory.ts'
 
 const OCTAVE = 12
-const UNDO_STEPS = 200
 /** The most columns for one step: wider ones are harder to read. */
 const CELL_MAX = 4
 /** More pitches than these at once, some three octaves, are hard to find one's way in. */
@@ -65,29 +65,6 @@ function rowsOf(pattern: Pattern, all: boolean): GridRow[] {
 function firstLow(pattern: Pattern): number {
   if (pattern.notes.length > 0) return Math.min(...pattern.notes.map(({ pitch }) => pitch))
   return PRESETS.find(({ id }) => id === pattern.preset)?.low ?? 60
-}
-
-/** The notes, where to go from there back to, and what the last change was. */
-function useHistory(pattern: Pattern, onChange: (pattern: Pattern) => void) {
-  const [past, setPast] = useState<readonly Pattern[]>([])
-  const last = useRef<string | null>(null)
-  return {
-    canUndo: past.length > 0,
-    /** Changes with the same `group` in a row, such as those of one slider, are undone together. */
-    change(next: Pattern, group: string | null = null) {
-      if (next === pattern) return
-      if (group === null || group !== last.current) setPast((old) => [...old, pattern].slice(-UNDO_STEPS))
-      last.current = group
-      onChange(next)
-    },
-    undo() {
-      const before = past.at(-1)
-      if (!before) return
-      last.current = null
-      setPast(past.slice(0, -1))
-      onChange(before)
-    },
-  }
 }
 
 /** What the pressed mouse button is doing. */

@@ -1,25 +1,26 @@
-// The sound of the loops made here: rendered when their notes or the tempo change, and written to a file when one is asked for.
+// The sound of what is made here, loops and compositions: worked out when something it is made of changes, and written to a
+// file when one is asked for.
 import type { Engine, Stereo } from '../../src/index.ts'
-import { canEncodeOgg, encodeLoop, OPUS_RATE, wavFile, type Pattern } from '../../src/synth/index.ts'
-import type { Bench } from './bench.ts'
-import { renderLoop } from './renderLoop.ts'
+import { canEncodeOgg, encodeLoop, OPUS_RATE, wavFile, type Composition, type Ingredient, type Pattern } from '../../src/synth/index.ts'
+import { isMade, type Bench, type BenchStem } from './bench.ts'
+import { render } from './renderLoop.ts'
 
 interface Version {
-  pattern: Pattern
-  bpm: number
-  beatsPerBar: number
+  /** Everything it is made of. As long as none of it changes, neither does the sound. */
+  parts: readonly unknown[]
+  make(): Promise<Stereo>
 }
 
-const isSame = (a: Version | undefined, b: Version | undefined) =>
-  a?.pattern === b?.pattern && a?.bpm === b?.bpm && a?.beatsPerBar === b?.beatsPerBar
+const isSame = (a: Version, b: Version | undefined) =>
+  a.parts.length === b?.parts.length && a.parts.every((part, i) => part === b.parts[i])
 
 export interface Loops {
-  /** Renders what has changed. What changes again meanwhile is rendered once more after that. */
+  /** Makes what has changed. What changes again meanwhile is made once more after that. */
   update(bench: Bench): void
-  /** For a loop whose file is there already. `file` is its name. */
+  /** For a stem whose file is there already. `file` is its name. */
   opened(bench: Bench, id: string, file: string): void
   forget(id: string): void
-  /** Writes the files of these loops into `sources`, where they are missing. */
+  /** Writes the files of these stems into `sources`, where they are missing. */
   writeFiles(ids: readonly string[]): Promise<void>
   /** The end of each file's name, by id. */
   readonly endings: ReadonlyMap<string, string>
@@ -29,14 +30,70 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
   const wanted = new Map<string, Version>()
   const made = new Map<string, Version>()
   const sounds = new Map<string, Stereo>()
+  /** The files that compositions use. */
+  const decoded = new Map<string, { blob: Blob; channels: Promise<Float32Array[]> }>()
   const running = new Map<string, Promise<void>>()
   const endings = new Map<string, string>()
+
+  function decodeFile(id: string): Promise<Float32Array[]> {
+    const blob = sources.get(id)
+    if (!blob) return Promise.reject(new Error('the audio of one of its stems is missing'))
+    const known = decoded.get(id)
+    if (known?.blob === blob) return known.channels
+    const channels = blob.arrayBuffer()
+      .then((bytes) => new OfflineAudioContext(2, 1, OPUS_RATE).decodeAudioData(bytes))
+      .then((buffer) => Array.from({ length: Math.min(2, buffer.numberOfChannels) }, (_, channel) => buffer.getChannelData(channel)))
+    decoded.set(id, { blob, channels })
+    return channels
+  }
+
+  /** The sound of a stem for a composition. */
+  async function channelsOf({ id, pattern }: BenchStem): Promise<readonly Float32Array[]> {
+    if (!pattern) return decodeFile(id)
+    await running.get(id)
+    const known = sounds.get(id)
+    if (known) return known
+    // From an opened project. Its notes sound better than its file, which has been through an encoder.
+    const version = wanted.get(id)
+    if (!version) throw new Error('one of its stems is gone')
+    const sound = await version.make()
+    if (wanted.get(id) === version) sounds.set(id, sound)
+    return sound
+  }
+
+  const patternVersion = ({ bpm, beatsPerBar }: Bench, pattern: Pattern): Version => ({
+    parts: [pattern, bpm, beatsPerBar],
+    make: () => render({ kind: 'pattern', pattern, grid: { bpm, beatsPerBar }, sampleRate: OPUS_RATE }),
+  })
+
+  function compositionVersion({ bpm, beatsPerBar, echo, reverb, stems }: Bench, composition: Composition): Version {
+    const used = composition.tracks.flatMap(({ asset, bars }) => (bars.length > 0 ? stems.filter(({ id }) => id === asset) : []))
+    return {
+      parts: [
+        composition, bpm, beatsPerBar,
+        ...(used.some((stem) => stem.echo > 0) ? [echo.beats, echo.repeat] : [null, null]),
+        used.some((stem) => stem.reverb > 0) ? reverb.seconds : null,
+        ...used.flatMap((stem) => [stem.id, stem.pattern, stem.echo, stem.reverb]),
+      ],
+      async make() {
+        const ingredients = await Promise.all(
+          used.map(async (stem): Promise<[string, Ingredient]> => [stem.id, { channels: await channelsOf(stem), echo: stem.echo, reverb: stem.reverb }]),
+        )
+        return render({
+          kind: 'composition', composition, ingredients: new Map(ingredients), effects: { echo, reverb }, grid: { bpm, beatsPerBar }, sampleRate: OPUS_RATE,
+        })
+      },
+    }
+  }
+
+  const versionOf = (bench: Bench, { pattern, composition }: BenchStem) =>
+    pattern ? patternVersion(bench, pattern) : composition ? compositionVersion(bench, composition) : null
 
   async function run(id: string) {
     for (let next = wanted.get(id); next && !isSame(next, made.get(id)); next = wanted.get(id)) {
       const version = next
       try {
-        const sound = await renderLoop(version.pattern, version, OPUS_RATE)
+        const sound = await version.make()
         // Removed meanwhile, or replaced by another project.
         if (!wanted.has(id)) return
         const buffer = new AudioBuffer({ length: sound[0].length, numberOfChannels: 2, sampleRate: OPUS_RATE })
@@ -45,35 +102,36 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
         sources.delete(id)
         await engine.setAudio(id, buffer)
       } catch (error) {
+        if (!wanted.has(id)) return
         onError(id, error)
       }
       made.set(id, version)
     }
   }
 
-  function forget(id: string) {
-    for (const map of [wanted, made, sounds, endings]) map.delete(id)
-  }
-
-  const versionOf = ({ bpm, beatsPerBar }: Bench, pattern: Pattern): Version => ({ pattern, bpm, beatsPerBar })
-
   return {
     endings,
-    forget,
+
+    forget(id) {
+      for (const map of [wanted, made, sounds, decoded, endings]) map.delete(id)
+    },
 
     update(bench) {
-      for (const { id, pattern } of bench.stems) {
-        if (!pattern) continue
-        wanted.set(id, versionOf(bench, pattern))
-        if (!running.has(id)) running.set(id, run(id).finally(() => running.delete(id)))
+      // Compositions last: they wait for the loops they play.
+      const stems = [...bench.stems.filter(({ pattern }) => pattern), ...bench.stems.filter(({ composition }) => composition)]
+      for (const stem of stems) {
+        const version = versionOf(bench, stem)
+        if (version) wanted.set(stem.id, version)
       }
+      for (const { id } of stems) if (!running.has(id)) running.set(id, run(id).finally(() => running.delete(id)))
     },
 
     opened(bench, id, file) {
-      const pattern = bench.stems.find((stem) => stem.id === id)?.pattern
-      if (!pattern) return
-      wanted.set(id, versionOf(bench, pattern))
-      made.set(id, versionOf(bench, pattern))
+      const stem = bench.stems.find((one) => one.id === id)
+      const version = stem && isMade(stem) && versionOf(bench, stem)
+      if (!version) return
+      wanted.set(id, version)
+      made.set(id, version)
       endings.set(id, /\.\w+$/.exec(file)?.[0] ?? '')
     },
 

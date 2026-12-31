@@ -1,7 +1,8 @@
 // Turns a pattern into samples. Plain arithmetic, so the same pattern always gives the same loop.
-import { DEFAULT_ECHO, DEFAULT_REVERB, echo, reverb, type Stereo } from '../effects/effects.ts'
+import { DEFAULT_ECHO, DEFAULT_REVERB, type Stereo } from '../effects/effects.ts'
 import { barSeconds, beatSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
+import { loopEcho, loopReverb } from './composition.ts'
 import { patternSeconds, patternSteps, validatePattern } from './pattern.ts'
 import { readTable, toneTable } from './tone.ts'
 import type { Instrument, Pattern, Wave } from './types.ts'
@@ -145,14 +146,6 @@ function soften(value: number): number {
   return size <= KNEE ? value : Math.sign(value) * (KNEE + (1 - KNEE) * Math.tanh((size - KNEE) / (1 - KNEE)))
 }
 
-/** The last round of a loop that has played often enough for its effect to settle in. */
-function settled(loop: Float32Array, tail: number, run: (input: Float32Array) => readonly Float32Array[]): Float32Array[] {
-  const rounds = 1 + Math.ceil(tail / loop.length)
-  const input = new Float32Array(rounds * loop.length)
-  for (let n = 0; n < rounds; n++) input.set(loop, n * loop.length)
-  return run(input).map((side) => side.slice(-loop.length))
-}
-
 /**
  * The loop of a pattern, in two channels. What rings on past its end is at its start, so it repeats without a seam. Its length
  * is that of its bars, up to the next whole sample. Throws on a pattern that validatePattern rejects.
@@ -198,14 +191,11 @@ export function renderPattern(pattern: Pattern, grid: Grid, sampleRate: number):
   const wet: { amount: number; sides: Float32Array[] }[] = []
   if (pattern.echo > 0) {
     const delay = DEFAULT_ECHO.beats * beatSeconds(grid)
-    const tail = delay * 8 * sampleRate
-    const run = (input: Float32Array) => [echo(input, sampleRate, delay, DEFAULT_ECHO.repeat)]
-    wet.push({ amount: pattern.echo, sides: [left, right].flatMap((side) => settled(side, tail, run)) })
+    wet.push({ amount: pattern.echo, sides: [left, right].map((side) => loopEcho(side, sampleRate, delay, DEFAULT_ECHO.repeat)) })
   }
   if (pattern.reverb > 0) {
     const middle = left.map((value, i) => (value + (right[i] as number)) / 2)
-    const run = (input: Float32Array) => reverb(input, sampleRate, DEFAULT_REVERB.seconds)
-    wet.push({ amount: pattern.reverb, sides: settled(middle, DEFAULT_REVERB.seconds * sampleRate, run) })
+    wet.push({ amount: pattern.reverb, sides: [...loopReverb(middle, sampleRate, DEFAULT_REVERB.seconds)] })
   }
   const out = [left, right].map((side, s) => side.map((dry, i) => soften(wet.reduce((sum, { amount, sides }) => sum + amount * (sides[s]?.[i] ?? 0), dry))))
   return [out[0] as Float32Array, out[1] as Float32Array]

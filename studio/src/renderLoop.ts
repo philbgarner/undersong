@@ -1,12 +1,13 @@
 import type { Grid, Stereo } from '../../src/index.ts'
-import type { Pattern } from '../../src/synth/index.ts'
+import type { Composition, Ingredient, Pattern } from '../../src/synth/index.ts'
+import type { Bench } from './bench.ts'
 
-export interface Question {
-  id: number
-  pattern: Pattern
-  grid: Grid
-  sampleRate: number
-}
+/** What the worker is to make: a loop from notes, or a mix of other sounds. */
+export type Job = { grid: Grid; sampleRate: number } & (
+  | { kind: 'pattern'; pattern: Pattern }
+  | { kind: 'composition'; composition: Composition; ingredients: ReadonlyMap<string, Ingredient>; effects: Pick<Bench, 'echo' | 'reverb'> }
+)
+export type Question = Job & { id: number }
 export type Answer = { id: number; sound: Stereo } | { id: number; error: string }
 
 let worker: Worker | null = null
@@ -30,11 +31,11 @@ function startWorker(): Worker {
   return started
 }
 
-/** The sound of a pattern, worked out beside the page. */
-export function renderLoop(pattern: Pattern, { bpm, beatsPerBar }: Grid, sampleRate: number): Promise<Stereo> {
+/** Worked out beside the page, so that the screen doesn't stop meanwhile. */
+export function render(job: Job): Promise<Stereo> {
   worker ??= startWorker()
   const id = count++
-  const question: Question = { id, pattern, grid: { bpm, beatsPerBar }, sampleRate }
+  const question: Question = { ...job, id }
   worker.postMessage(question)
   return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }))
 }

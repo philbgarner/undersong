@@ -79,6 +79,8 @@ const file = await encodeLoop(sound)                                        // a
 - `setChord` and `fillChords` write chords in the key of the pattern as ordinary notes. Each one is turned so that its voices move little.
 - `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.
 - What rings on past the end is at the start of the loop, so it repeats without a seam. The ogg file keeps that.
+- `mixComposition` puts sounds together bar by bar into one longer loop: `setHeard` says in which bars each one plays. A project
+  keeps the composition next to its file, so that it can be changed later. A composition can't play another one.
 - `encodeLoop` uses the browser's own Opus encoder. Where `canEncodeOgg()` says no, there is `wavFile`.
 - In a project, an asset can have the `pattern` it was made from, so that it can be edited again. A game doesn't need to look at it.
 
@@ -119,6 +121,7 @@ Try it at <https://philbgarner.github.io/undersong/>.
 
 A test bench: drop files in, choose which area each one plays in, and press the area buttons as a game would send events.
 Without files, make loops there: pick a sound and click notes into a grid.
+"New composition" puts stems together into one longer loop, to save as ogg or to play over other stems.
 
 ```bash
 npm install

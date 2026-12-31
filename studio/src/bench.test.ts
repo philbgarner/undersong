@@ -1,6 +1,7 @@
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { addRule, parseProject, serializeProject, validateCue } from '../../src/index.ts'
-import { createPattern } from '../../src/synth/index.ts'
+import { createComposition, createPattern, setHeard } from '../../src/synth/index.ts'
+import { compositionsWith, doubled, withoutStem } from './bench.ts'
 import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemLabel, stemSource, withDurations, type Bench, type Plays } from './bench.ts'
 
 it('makes a cue that can be played', () => {
@@ -80,4 +81,36 @@ it('lets a stem have any name, and still knows its instrument or file', () => {
   const project = parseProject(serializeProject(benchProject(bench, new Map([['a', '.ogg']]))))
   expect(project.assets.map((asset) => asset.file)).toEqual(['Spooky.ogg', 'bass 01.ogg'])
   expect(projectBench(project, new Map([['a', 8], ['b', 8]])).stems).toEqual(bench.stems)
+})
+
+describe('compositions', () => {
+  const base = { duration: 8, volume: 1, echo: 0, reverb: 0 }
+  const composition = setHeard(createComposition(8), { asset: 'a', volume: 1 }, 0, 3, true)
+  const bench: Bench = {
+    ...EMPTY_BENCH,
+    stems: [
+      { ...base, id: 'a', name: 'a', file: 'a.ogg', plays: 'always' }, { ...base, id: 'b', name: 'b', file: 'b.ogg', plays: 'always' },
+      { ...base, id: 'c', name: 'Mix', plays: '1', duration: 16, composition },
+    ],
+  }
+
+  it('are saved, and as long as their bars', () => {
+    const project = parseProject(serializeProject(benchProject(bench, new Map([['c', '.ogg']]))))
+    expect(project.assets[2]).toEqual({ id: 'c', file: 'Mix.ogg', composition })
+    expect(projectBench(project, new Map([['a', 8], ['b', 8], ['c', 16]]))).toEqual(bench)
+    expect(withDurations({ ...bench, bpm: 60 }).stems.map(({ duration }) => duration)).toEqual([8, 8, 32])
+    expect(stemSource(bench.stems[2]!)).toBe('Composition')
+  })
+
+  it('lose a stem that is removed', () => {
+    expect(compositionsWith(bench, 'a').map(({ id }) => id)).toEqual(['c'])
+    expect(compositionsWith(bench, 'b')).toEqual([])
+    expect(withoutStem(bench, 'a').stems.map((stem) => stem.composition?.tracks)).toEqual([undefined, []])
+  })
+
+  it('tell when a stem of theirs would be heard twice', () => {
+    expect(doubled(bench).map(({ own }) => own.map(({ id }) => id))).toEqual([['a']])
+    expect(doubled({ ...bench, mode: 'loops' })).toEqual([])
+    expect(doubled({ ...bench, stems: bench.stems.map((stem) => (stem.id === 'a' ? { ...stem, plays: 'never' } : stem)) })).toEqual([])
+  })
 })

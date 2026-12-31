@@ -31,6 +31,10 @@ export const TOUR_STEPS: readonly TourStep[] = [
     text: 'An area can add its stems to the others, or switch to them: then the old loop stops and the new one starts from its beginning. Use that for files that are different parts of a song. Keep the fade short.',
   },
   {
+    title: 'Compose',
+    text: 'File > New composition (C) puts your stems together into one longer loop. Click the bars where each one plays. The result is a stem of its own, to play over others, and "Save as ogg" makes it a file.',
+  },
+  {
     title: 'Save it',
     text: 'File > Save puts your music and settings in one file. Open it with File > Open, or drop it on the page. Export settings leaves the audio out, for a game that has its own. Credits... is for who made the music. Help > Take the tour opens this again.',
   },

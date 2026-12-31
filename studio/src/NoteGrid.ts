@@ -24,6 +24,8 @@ export interface NoteGridProps {
   /** The steps shown, from `from` up to but not including `to`. */
   from: number
   to: number
+  /** The columns for the names of the rows. Default GRID_LABEL. */
+  labelCols?: number
   /** The columns of one step. */
   cell: number
   stepsPerBeat: number
@@ -38,9 +40,9 @@ export interface NoteGridProps {
   onDrag(spot: GridSpot): void
   onRelease(): void
   /** Up is above 0. */
-  onScroll(rows: number): void
+  onScroll?(rows: number): void
   /** Longer or shorter, by keyboard. */
-  onStretch(spot: GridSpot, by: number): void
+  onStretch?(spot: GridSpot, by: number): void
 }
 
 interface NoteGridState {
@@ -70,11 +72,13 @@ type View = ControlView<NoteGridProps, NoteGridState, NoteGridStyle>
 
 export const GRID_LABEL = 9
 
+const labelOf = ({ labelCols = GRID_LABEL }: NoteGridProps) => labelCols
+
 function spotAt({ props }: View, x: number, y: number, shift: boolean): GridSpot | null {
   const { rows, from, to, cell } = props
   if (rows.length === 0) return null
   const row = rows[Math.max(0, Math.min(rows.length - 1, y))]
-  const step = from + Math.floor((x - GRID_LABEL) / cell)
+  const step = from + Math.floor((x - labelOf(props)) / cell)
   return row ? { step: Math.max(from, Math.min(to - 1, step)), pitch: row.pitch, shift } : null
 }
 
@@ -83,17 +87,18 @@ function setOver(c: View, over: number | null) {
   if (over !== c.state.over) c.setState({ over })
 }
 
-const cursorSpot = (c: View, shift = false) => spotAt(c, GRID_LABEL + c.state.col * c.props.cell, c.state.row, shift)
+const cursorSpot = (c: View, shift = false) => spotAt(c, labelOf(c.props) + c.state.col * c.props.cell, c.state.row, shift)
 
 function paint(c: View, painter: CellPainter) {
   const { rows, notes, from, to, cell, stepsPerBeat, stepsPerBar, playing, isDrums } = c.props
   const { style } = c
+  const names = labelOf(c.props)
   rows.forEach(({ pitch, label, isRoot }, y) => {
     const isOver = y === c.state.over
-    if (isOver) painter.fill(0, y, GRID_LABEL, 1, ' ', { bg: style.over })
-    painter.text(0, y, label.slice(0, GRID_LABEL - 1), { fg: isRoot ? style.root : isOver ? style.overText : style.text, ...(isOver ? { bg: style.over } : {}) })
+    if (isOver) painter.fill(0, y, names, 1, ' ', { bg: style.over })
+    painter.text(0, y, label.slice(0, names - 1), { fg: isRoot ? style.root : isOver ? style.overText : style.text, ...(isOver ? { bg: style.over } : {}) })
     for (let step = from; step < to; step++) {
-      const x = GRID_LABEL + (step - from) * cell
+      const x = names + (step - from) * cell
       const glyph = step % stepsPerBar === 0 ? '│' : step % stepsPerBeat === 0 ? '┊' : '·'
       const fg = step % stepsPerBar === 0 ? style.bar : step % stepsPerBeat === 0 ? style.beat : style.empty
       const isStriped = Math.floor(step / stepsPerBar) % 2 === 1
@@ -110,12 +115,12 @@ function paint(c: View, painter: CellPainter) {
       const fg = note.volume <= SOFT ? style.soft : style.note
       // A gap at the end, so that two notes in a row can be told apart.
       const gap = cell > 1 && end <= to ? 1 : 0
-      painter.fill(GRID_LABEL + (first - from) * cell, y, (last - first) * cell - gap, 1, '█', { fg })
-      if (gap) painter.put(GRID_LABEL + (last - from) * cell - 1, y, '▌', { fg })
+      painter.fill(names + (first - from) * cell, y, (last - first) * cell - gap, 1, '█', { fg })
+      if (gap) painter.put(names + (last - from) * cell - 1, y, '▌', { fg })
     }
   })
   if (c.focused) {
-    const x = GRID_LABEL + Math.min(c.state.col, to - from - 1) * cell
+    const x = names + Math.min(c.state.col, to - from - 1) * cell
     painter.put(x, Math.min(c.state.row, rows.length - 1), '+', { fg: style.cursor })
   }
 }
@@ -127,7 +132,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
     text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim,
     playing: colors.pressed, cursor: colors.accent,
   }),
-  measure: ({ props }) => ({ cols: GRID_LABEL + (props.to - props.from) * props.cell, rows: props.rows.length }),
+  measure: ({ props }) => ({ cols: labelOf(props) + (props.to - props.from) * props.cell, rows: props.rows.length }),
   focusable: () => true,
   paint,
 
@@ -138,7 +143,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
     if (isGone) setOver(c, null)
     else if (!(event.type === 'move' && c.pressed && c.props.isDrums)) setOver(c, y >= 0 && y < c.props.rows.length ? y : null)
     if (event.type === 'down') {
-      const outside = event.x < GRID_LABEL || event.x >= GRID_LABEL + (c.props.to - c.props.from) * c.props.cell || event.y >= c.props.rows.length
+      const outside = event.x < labelOf(c.props) || event.x >= labelOf(c.props) + (c.props.to - c.props.from) * c.props.cell || event.y >= c.props.rows.length
       const spot = spotAt(c, event.x, event.y, event.shift || event.button === 2)
       if (event.button === 1 || outside || !spot) return false
       c.setState({ col: spot.step - c.props.from, row: event.y })
@@ -155,7 +160,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   },
 
   onWheel(c, event) {
-    if (event.rows === 0) return false
+    if (event.rows === 0 || !c.props.onScroll) return false
     c.props.onScroll(-event.rows)
     return true
   },
@@ -167,11 +172,11 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
     const upright = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
     const spot = cursorSpot(c, event.shift)
     if (event.ctrl || event.alt || event.meta || !spot) return false
-    if (sideways && event.shift) c.props.onStretch(spot, sideways)
+    if (sideways && event.shift) c.props.onStretch?.(spot, sideways)
     else if (sideways) c.setState({ col: Math.max(0, Math.min(to - from - 1, col + sideways)) })
     else if (upright) {
       // Past the edge the pitches move instead.
-      if (row + upright < 0 || row + upright >= rows.length) c.props.onScroll(-upright)
+      if (row + upright < 0 || row + upright >= rows.length) c.props.onScroll?.(-upright)
       else c.setState({ row: row + upright })
     } else if (event.key === 'Enter' || event.key === ' ') {
       c.props.onPress(spot)

@@ -5,9 +5,10 @@ import {
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
 import { PRESETS } from '../../src/synth/index.ts'
+import { CompositionEditor } from './CompositionEditor.tsx'
 import { EffectsDialog } from './EffectsDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
-import { areaList, areasFor, MODE_FADE, stemLabel, stemSource, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, compositionsWith, doubled, isMade, stemLabel, stemSource, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
@@ -26,6 +27,11 @@ const AREA_ROWS = 3
 const REPLACE = [
   { id: 'keep', label: 'Keep this one' },
   { id: 'go', label: 'Lose them' },
+]
+const REMOVE = [
+  { id: 'never', label: 'Never play it' },
+  { id: 'go', label: 'Remove it' },
+  { id: 'keep', label: 'Cancel' },
 ]
 const CREDITS_HINT = 'Music by ...'
 const CLOSE = [{ id: 'close', label: 'Close' }]
@@ -157,10 +163,10 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemo
   const opener = useRef<UiNode>(null)
   const items = useMemo<ListItem[]>(
     () => [
-      ...(stem.pattern ? [{ id: 'notes', label: 'Notes...' }, { id: 'save', label: 'Save as ogg', disabled: loading }] : []),
+      ...(isMade(stem) ? [{ id: 'notes', label: stem.pattern ? 'Notes...' : 'Composition...' }, { id: 'save', label: 'Save as ogg', disabled: loading }] : []),
       { id: 'effects', label: 'Effects...', glyph: stem.echo > 0 || stem.reverb > 0 ? '✓' : ' ' },
     ],
-    [stem.pattern, stem.echo, stem.reverb, loading],
+    [stem, loading],
   )
   const { colors } = useTheme()
   const dim = useMemo(() => ({ text: colors.textDim }), [colors])
@@ -169,7 +175,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemo
     <TextField width={width} maxLength={60} placeholder={source} value={stem.name} onChange={(next) => onChange({ name: next })} />
   )
   // A file that still goes by its own name needn't be named twice.
-  const plain = !stem.pattern && source === stem.name
+  const plain = !isMade(stem) && source === stem.name
   const instrument = (width: number) => <Label width={width} style={dim}>{plain ? '' : source}</Label>
   const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, save: onSave }
   const plays = <Dropdown width={13} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
@@ -231,6 +237,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     () => ({ background: colors.accent, text: colors.accentText, hoverBg: colors.accent, pressedBg: colors.accent }),
     [colors],
   )
+  const hint = useMemo(() => ({ text: colors.textDim }), [colors])
   const bench = useBench()
   const { name, mode, bpm, beatsPerBar, bars, quantize, fade, areas, stems } = bench.bench
   const places = useMemo(() => playsItems(areas), [areas])
@@ -246,10 +253,14 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   /** The new loop is to begin with a sound of the user's own. */
   const [withTone, setWithTone] = useState(false)
   const [effects, setEffects] = useState<string | null>(null)
+  /** A stem that is to be removed, though compositions play it. */
+  const [removing, setRemoving] = useState<string | null>(null)
   const { loading, edited } = bench
   const empty = stems.length === 0
   // Loops made here fit any tempo, so they say nothing about it.
-  const files = useMemo(() => stems.filter((stem) => !stem.pattern), [stems])
+  const files = useMemo(() => stems.filter((stem) => !isMade(stem)), [stems])
+  const canCompose = stems.some((stem) => !stem.composition)
+  const twice = useMemo(() => doubled({ mode, stems }), [mode, stems])
   const guesses = useMemo(
     () => (finding ? guessGrids(files.map(({ duration }) => duration), beatsPerBar).slice(0, GUESSES) : []),
     [finding, files, beatsPerBar],
@@ -266,6 +277,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         { id: 'line', separator: true },
         { id: 'add', label: 'Add audio files...', disabled: loading },
         { id: 'loop', label: 'New loop...', hint: 'N', disabled: loading },
+        { id: 'compose', label: 'New composition...', hint: 'C', disabled: loading || !canCompose },
         { id: 'demo', label: 'Add demo loops', disabled: loading },
       ],
     },
@@ -309,6 +321,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     export: bench.exportSettings,
     add: bench.pickFiles,
     loop: () => setPicking(true),
+    compose: bench.newComposition,
     demo: bench.addDemo,
     play: live.playing ? bench.stop : bench.play,
     reset: bench.reset,
@@ -328,6 +341,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   })
 
   useShortcut('n', () => setPicking(true), { enabled: !loading && !edited })
+  useShortcut('c', bench.newComposition, { enabled: !loading && !edited && canCompose })
 
   const volumeSlider = (
     <Row gap={2}>
@@ -356,7 +370,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           roomy={roomy && cols >= ONE_ROW_COLS}
           onChange={(part) => bench.changeStem(stem.id, part)}
           loading={loading}
-          onRemove={() => bench.removeStem(stem.id)}
+          onRemove={() => (compositionsWith(bench.bench, stem.id).length > 0 ? setRemoving(stem.id) : bench.removeStem(stem.id))}
           onEdit={() => {
             setWithTone(false)
             bench.edit(stem.id)
@@ -364,6 +378,11 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           onEffects={() => setEffects(stem.id)}
           onSave={() => bench.saveLoop(stem.id)}
         />
+      ))}
+      {twice.map(({ stem, own }) => (
+        <Text key={stem.id} style={hint}>
+          {`${stemLabel(stem)} can play together with ${own.map(stemLabel).join(', ')}, which it has in it, so you would hear ${own.length === 1 ? 'that' : 'those'} twice.`}
+        </Text>
       ))}
     </>
   )
@@ -445,7 +464,18 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     </>
   )
 
-  const editor = edited?.pattern && (
+  const removed = stems.find(({ id }) => id === removing)
+  const composer = edited?.composition && (
+    <CompositionEditor
+      key={edited.id} bench={bench.bench} stem={edited} composition={edited.composition} playing={live.playing} loading={loading}
+      onChange={(composition) => bench.changeComposition(edited.id, composition)}
+      onRename={(next) => bench.changeStem(edited.id, { name: next })}
+      onPlay={live.playing ? bench.stop : bench.play}
+      onSave={() => bench.saveLoop(edited.id)}
+      onDone={() => bench.edit(null)}
+    />
+  )
+  const editor = composer || edited?.pattern && (
     <LoopEditor
       key={edited.id} bench={bench.bench} stem={edited} pattern={edited.pattern} playing={live.playing} loading={loading}
       withOthers={bench.withOthers} onWithOthers={bench.setWithOthers}
@@ -471,6 +501,16 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         buttons={REPLACE}
         onSelect={(id) => (id === 'go' ? bench.replace() : bench.forgetWaiting())}
         onClose={bench.forgetWaiting}
+      />
+      <Dialog
+        open={removed !== undefined} title="Used in a composition" buttons={REMOVE}
+        message={removed && `${stemLabel(removed)} is played by ${compositionsWith(bench.bench, removed.id).map(stemLabel).join(', ')}. Without it, that part of the mix goes too. To hear it only in the mix, let it never play by itself.`}
+        onSelect={(id) => {
+          if (removed && id === 'never') bench.changeStem(removed.id, { plays: 'never' })
+          if (removed && id === 'go') bench.removeStem(removed.id)
+          setRemoving(null)
+        }}
+        onClose={() => setRemoving(null)}
       />
       <Dialog
         open={credits} title="Credits" width={Math.min(66, cols - 2)} maxWidth={66} buttons={CLOSE}
