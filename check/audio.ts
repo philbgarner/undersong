@@ -1,7 +1,7 @@
 // Renders the engine to samples in a real browser and measures them. Run by scripts/audio-check.mjs.
-import { addRule, addSection, addState, addStem, createCue, createEngine, updateStem, type Cue, type Engine } from '../src/index.ts'
+import { addRule, addSection, addState, addStem, createCue, createEngine, updateStem, type Composition, type Cue, type Engine } from '../src/index.ts'
 import { filter } from '../src/effects/effects.ts'
-import { createPattern, encodeLoop, OPUS_RATE, PRESETS, putNote, renderPattern } from '../src/synth/index.ts'
+import { createPattern, encodeLoop, mixComposition, OPUS_RATE, PRESETS, putNote, renderPattern } from '../src/synth/index.ts'
 
 interface Result {
   name: string
@@ -53,6 +53,14 @@ function together(names: string[], grid: Partial<Cue> = {}): Cue {
   let cue = createCue(grid)
   for (const name of names) cue = addStem(cue, { name, assetId: name })
   return { ...addState(cue, { name: 'all', mix: Object.fromEntries(names.map((name) => [name, 1])) }), initial: 'all' }
+}
+
+/** A composition named "mix" that always plays, with its stems a, b and so on. */
+function live(composition: Composition, grid: Partial<Cue>): Cue {
+  let cue = createCue(grid)
+  for (const { stem } of composition.tracks) cue = addStem(cue, { name: stem, assetId: stem })
+  cue = addStem(cue, { name: 'mix', composition })
+  return { ...addState(cue, { name: 'always', mix: { mix: 1 } }), initial: 'always' }
 }
 
 /** How many samples off the worst click is, for every stem. Infinity when one is missing. */
@@ -229,6 +237,45 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     let off = 0
     for (let i = 0; i < 2 * RATE; i++) off = Math.max(off, Math.abs((sound[START * RATE + i] ?? 0) - (expected[i] ?? 0)))
     return { ok: off < 1e-4, detail: `off by ${off.toExponential(1)}` }
+  },
+  async 'a composition sounds live as it does mixed down, also after many repeats'() {
+    // Three stems of 1, 2 and 3 bars in 4: the last one has to start anew each time around. At a BPM that is no whole number of samples.
+    const grid = { bpm: 133, beatsPerBar: 4 }
+    const bar = (60 / grid.bpm) * 4
+    const tones = { a: 1, b: 2, c: 3 }
+    const audio = Object.fromEntries(Object.entries(tones).map(([id, bars]) =>
+      [id, buffer(bars * bar, (data) => data.forEach((_, i) => (data[i] = 0.3 * Math.sin((2 * Math.PI * 40 * bars * i) / data.length))))]))
+    const composition: Composition = {
+      bars: 4, tracks: [{ stem: 'a', volume: 0.5, bars: [0, 2] }, { stem: 'b', volume: 1, bars: [1, 2, 3] }, { stem: 'c', volume: 0.7, bars: [0, 1, 2, 3] }],
+    }
+    const cue = live(composition, grid)
+    const rounds = 30
+    const sound = await render(cue, audio, START + rounds * 4 * bar)
+    const ingredients = new Map(Object.entries(audio).map(([id, one]) => [id, { channels: [one.getChannelData(0)], echo: 0, reverb: 0 }]))
+    const [mixed] = mixComposition(composition, grid, RATE, ingredients, { echo: { beats: 1, repeat: 0 }, reverb: { seconds: 1 } })
+    const offIn = (round: number) => {
+      const from = Math.round((START + round * 4 * bar) * RATE)
+      let off = 0
+      for (let i = 0; i < mixed.length - 2; i++) off = Math.max(off, Math.abs((sound[from + i] ?? 0) - (mixed[i] ?? 0)))
+      return off
+    }
+    const [first, last] = [offIn(0), offIn(rounds - 1)]
+    // The tones move by up to 0.02 a sample, and a line can fall between two samples.
+    return { ok: first < 0.03 && last < 0.03, detail: `off by ${first.toFixed(4)} at first, ${last.toFixed(4)} after ${rounds} rounds` }
+  },
+  async 'a track of a composition waits for its area, and is never heard twice'() {
+    const composition: Composition = { bars: 2, tracks: [{ stem: 'a', volume: 0.5, bars: [0] }, { stem: 'b', volume: 0.25, bars: [0, 1], states: ['one'] }] }
+    let cue = addState(live(composition, {}), { name: 'one', mix: { b: 1 } })
+    cue = addRule(cue, { on: 'enter', off: 'leave', target: '1', state: 'one', fade: 0.1 })
+    cue = addState(cue, { name: 'quiet', mix: { mix: 0 } })
+    cue = addRule(cue, { on: 'enter', off: 'leave', target: '2', state: 'quiet', fade: 0.1 })
+    const go = (event: string, area: string): Moment[1] => (engine) => engine.send(event, area)
+    const sound = await render(cue, { a: constant(2), b: constant(4) }, 15, [[3, go('enter', '1')], [7, go('enter', '2')], [11, go('leave', '1')]])
+    // Bars begin at 0.1, 2.1, 4.1 and so on. Without the composition, the stem of the area plays by itself, at its own volume.
+    const got = [1, 2.09, 2.2, 4.05, 4.15, 5, 7, 9, 11, 13].map((time) => value(sound, time))
+    const expected = [0.5, 0.5, 0, 0, 0.625, 0.75, 0.25, 1, 1, 0]
+    const off = Math.max(...got.map((one, i) => Math.abs(one - (expected[i] ?? 0))))
+    return { ok: off < 0.01, detail: got.map((one) => one.toFixed(3)).join(', ') }
   },
   async 'moving a filter, or taking it away, makes no click'() {
     const tone = buffer(8, (data) => data.forEach((_, i) => (data[i] = 0.5 * Math.sin((2 * Math.PI * 100 * i) / RATE))))

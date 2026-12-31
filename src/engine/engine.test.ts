@@ -319,3 +319,83 @@ describe('seeking', () => {
     expect(engine.send('go').stems[0]!.at).toBeCloseTo(1.6)
   })
 })
+
+describe('a composition', () => {
+  /** It plays the drums in bars 1 and 2, and the bass in all of them while area 1 is on. The bass also plays there by itself. */
+  function live(always: Record<string, number> = { mix: 1 }): Cue {
+    let cue = addStem(createCue(), { name: 'drums', assetId: 'drums.ogg' })
+    cue = addStem(cue, { name: 'bass', assetId: 'bass.ogg' })
+    cue = addStem(cue, {
+      id: 'mix', name: 'Mix',
+      composition: {
+        bars: 4, tracks: [{ stem: 'drums', volume: 1, bars: [0, 1] }, { stem: 'bass', volume: 1, bars: [0, 1, 2, 3], states: ['one'] }],
+      },
+    })
+    cue = { ...addState(cue, { name: 'always', mix: always }), initial: 'always' }
+    cue = addState(cue, { name: 'one', mix: { bass: 1 } })
+    cue = addRule(cue, { on: 'enter', off: 'leave', target: '1', state: 'one' })
+    cue = addState(cue, { name: 'two', mix: { mix: 0 } })
+    return addRule(cue, { on: 'enter', off: 'leave', target: '2', state: 'two' })
+  }
+
+  it('starts its stems, and a gate only for one that rests', () => {
+    engine.setCue(live())
+    engine.start()
+    const gates = context.sources.filter((s) => s.buffer!.sampleRate === 8000)
+    expect(gates.map((s) => [s.started, s.loop, s.loopEnd])).toEqual([[{ when: 0.1, offset: 0 }, true, 8]])
+    expect(context.sources).toHaveLength(5)
+    engine.stop()
+    expect(context.sources.every((s) => s.stopped !== null)).toBe(true)
+  })
+
+  it('lets a track in and out with its area', () => {
+    engine.setCue(live())
+    engine.start()
+    expect([stem('drums').value, stem('bass').value, stem('mix').value]).toEqual([1, 0, 1])
+    at(3)
+    expect(engine.send('enter', '1').stems).toEqual([{ stem: 'bass', to: 1, at: 4.1 }])
+    at(5)
+    expect(stem('bass')).toMatchObject({ value: 1, target: 1, resting: false })
+    expect(engine.send('leave', '1').stems).toEqual([{ stem: 'bass', to: 0, at: 6.1 }])
+  })
+
+  it('hands a stem over without a change in it', () => {
+    engine.setCue(live())
+    engine.start()
+    engine.send('enter', '1')
+    at(5)
+    // Without the composition the bass goes on by itself.
+    expect(engine.send('enter', '2').stems).toEqual([{ stem: 'mix', to: 0, at: 6.1 }, { stem: 'drums', to: 0, at: 6.1 }])
+    expect(stem('bass')).toMatchObject({ value: 1, target: 1, pending: null })
+    at(6.35)
+    expect(stem('bass').value).toBeCloseTo(0.5)
+    at(8)
+    expect([stem('bass').value, stem('drums').value]).toEqual([1, 0])
+  })
+
+  it('tells when a track rests, also in a range', () => {
+    engine.setCue(live())
+    engine.start()
+    at(2)
+    expect(stem('drums').resting).toBe(false)
+    at(5)
+    expect(stem('drums')).toMatchObject({ value: 1, resting: true })
+    engine.setRange({ from: 0, to: 4 })
+    at(8)
+    expect(stem('drums').resting).toBe(false)
+  })
+
+  it('takes over new bars while it plays, and needs the audio of its stems only', () => {
+    const cue = live()
+    engine.setCue(cue)
+    engine.start()
+    at(1)
+    const mix = cue.stems[2]!.composition!
+    engine.setCue(updateStem(cue, 'mix', { composition: { ...mix, tracks: mix.tracks.map((track) => ({ ...track, bars: [3] })) } }))
+    // Two voices end, and two begin with a gate each.
+    expect(context.sources).toHaveLength(9)
+    expect(stem('mix').loaded).toBe(true)
+    engine.removeAudio('bass.ogg')
+    expect(stem('mix').loaded).toBe(false)
+  })
+})

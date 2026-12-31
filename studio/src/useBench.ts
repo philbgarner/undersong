@@ -296,7 +296,8 @@ export function useBench() {
 
   const fileName = (extension: string) => uniqueFileName(`${bench.name.trim() || 'music'}${extension}`, [])
 
-  const loopIds = () => bench.stems.filter(isMade).map(({ id }) => id)
+  /** Those that the project has a file of. A composition is only mixed when it is asked for as a file. */
+  const loopIds = () => bench.stems.filter(({ pattern }) => pattern).map(({ id }) => id)
 
   async function save() {
     setLoading(true)
@@ -525,6 +526,8 @@ export interface LiveStem {
   /** From 0 to METER_STEPS. */
   level: number
   target: number
+  /** Whether a composition gives it nothing to play in this bar. */
+  resting: boolean
   /** Beats until a waiting change begins, or null. */
   wait: number | null
 }
@@ -548,9 +551,9 @@ function readLive(bpm: number): Live {
     beat: position?.beat ?? 0,
     bars,
     stems: Object.fromEntries(
-      [...stems].map(([id, { value, target, pending }]) => [
+      [...stems].map(([id, { value, target, pending, resting }]) => [
         id,
-        { level: Math.round(value * METER_STEPS), target, wait: pending && Math.ceil((pending.at - time) / beat) },
+        { level: resting ? 0 : Math.round(value * METER_STEPS), target, resting, wait: pending && Math.ceil((pending.at - time) / beat) },
       ]),
     ),
   }

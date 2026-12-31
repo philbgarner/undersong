@@ -9,12 +9,33 @@ export interface Grid {
   beatsPerBar: number
 }
 
-/** One audio file that plays in time with the others. */
+/** One of the stems that a composition plays. */
+export interface Track {
+  /** The id of the stem. That one is never a composition itself. */
+  stem: string
+  /** In the composition, instead of the stem's own volume. 1 is as recorded. */
+  volume: number
+  /** The bars it is heard in, from 0 and in order. */
+  bars: readonly number[]
+  /** The ids of states: it is heard only while one of them is active. Left out: whenever the composition is. */
+  states?: readonly string[]
+}
+
+/** Stems put together bar by bar. While it plays, they are heard as a part of it and not by themselves as well. */
+export interface Composition {
+  /** Its length. A shorter stem repeats, in step with the composition's own start. */
+  bars: number
+  tracks: readonly Track[]
+}
+
+/** One audio file that plays in time with the others, or a composition of other stems. */
 export interface Stem {
   id: string
   name: string
-  /** Which audio it plays. The host gives the audio itself to the engine, under this id. */
-  assetId: string
+  /** Which audio it plays. The host gives the audio itself to the engine, under this id. Left out for a composition. */
+  assetId?: string
+  /** The stems it plays, instead of audio of its own. Its volume, filters and effects work on all of them. */
+  composition?: Composition
   /** Its volume whenever it is heard, on top of what the state asks for. 1 is as recorded. */
   volume: number
   /** The section it belongs to. Left out: it plays on through every section. */

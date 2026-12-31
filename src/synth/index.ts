@@ -7,9 +7,10 @@ export {
 } from './chords.ts'
 export { copyNotes, pasteNotes, placeClip, stepsBetween, type Clip, type ClipPlace } from './clip.ts'
 export {
-  COMPOSITION_BARS_MAX, createComposition, isHeard, mixComposition, removeTrack, setCompositionBars, setHeard, setTrackVolume, usedAssets,
-  validateComposition, type Composition, type Ingredient, type Track,
+  createComposition, isHeard, mixComposition, removeTrack, setCompositionBars, setHeard, setTrackVolume, usedStems, type Ingredient,
 } from './composition.ts'
+export { COMPOSITION_BARS_MAX, validateComposition } from '../model/composition.ts'
+export type { Composition, Track } from '../model/types.ts'
 export { cutTone, loudestAt, TONE_SECONDS, toneWave, type Cut } from './tone.ts'
 export { INSTRUMENT_RANGES, PRESETS, type Preset, type Range } from './presets.ts'
 export { pitchFrequency, renderNote, renderPattern, renderPatternNote } from './render.ts'

@@ -138,6 +138,7 @@ function Meter({ level }: { level: number }) {
 function status(live: LiveStem | undefined, playing: boolean): string {
   if (!live || !playing) return ''
   if (live.wait !== null) return `${live.target > 0 ? 'starts' : 'stops'} in ${live.wait} ${live.wait === 1 ? 'beat' : 'beats'}`
+  if (live.resting && live.target > 0) return 'rests in this bar'
   return live.level === 0 && live.target === 0 ? 'silent' : live.level === Math.round(live.target * METER_STEPS) ? 'playing' : 'fading'
 }
 
@@ -385,9 +386,9 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           onSave={() => bench.saveLoop(stem.id)}
         />
       ))}
-      {twice.map(({ stem, own }) => (
-        <Text key={stem.id} style={hint}>
-          {`${stemLabel(stem)} can play together with ${own.map(stemLabel).join(', ')}, which it has in it, so you would hear ${own.length === 1 ? 'that' : 'those'} twice.`}
+      {twice.map(({ pair, both }) => (
+        <Text key={pair.map(({ id }) => id).join(' ')} style={hint}>
+          {`${pair.map(stemLabel).join(' and ')} can play together, and both have ${both.map(stemLabel).join(', ')} in them, so you would hear ${both.length === 1 ? 'that' : 'those'} twice.`}
         </Text>
       ))}
     </>
@@ -510,7 +511,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       />
       <Dialog
         open={removed !== undefined} title="Used in a composition" buttons={REMOVE}
-        message={removed && `${stemLabel(removed)} is played by ${compositionsWith(bench.bench, removed.id).map(stemLabel).join(', ')}. Without it, that part of the mix goes too. To hear it only in the mix, let it never play by itself.`}
+        message={removed && `${stemLabel(removed)} is played by ${compositionsWith(bench.bench, removed.id).map(stemLabel).join(', ')}. Without it, that part of it goes too. To hear it only in there, let it never play by itself.`}
         onSelect={(id) => {
           if (removed && id === 'never') bench.changeStem(removed.id, { plays: 'never' })
           if (removed && id === 'go') bench.removeStem(removed.id)

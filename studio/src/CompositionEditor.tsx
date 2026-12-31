@@ -3,7 +3,7 @@ import { useMemo, useRef, useState } from 'react'
 import type { ListItem } from 'atomic-tui'
 import { Button, Column, Dropdown, Label, Row, Slider, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
 import {
-  COMPOSITION_BARS_MAX, isHeard, setCompositionBars, setHeard, setTrackVolume, type Composition,
+  COMPOSITION_BARS_MAX, isHeard, setCompositionBars, setHeard, setTrackVolume, usedStems, type Composition,
 } from '../../src/synth/index.ts'
 import { Panel } from './frames.ts'
 import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
@@ -66,10 +66,10 @@ export function CompositionEditor(props: CompositionEditorProps) {
   const rows = useMemo<GridRow[]>(() => stems.map((one, pitch) => ({ pitch, label: stemLabel(one), isRoot: false })), [stems])
   const blocks = useMemo(
     () => stems.flatMap(({ id }, pitch) =>
-      (composition.tracks.find(({ asset }) => asset === id)?.bars ?? []).map((step) => ({ step, length: 1, pitch, volume: 1 }))),
+      (composition.tracks.find(({ stem: of }) => of === id)?.bars ?? []).map((step) => ({ step, length: 1, pitch, volume: 1 }))),
     [stems, composition],
   )
-  const trackOf = (one: BenchStem) => ({ asset: one.id, volume: composition.tracks.find(({ asset }) => asset === one.id)?.volume ?? one.volume })
+  const trackOf = (one: BenchStem) => ({ stem: one.id, volume: composition.tracks.find(({ stem: of }) => of === one.id)?.volume ?? one.volume })
 
   const press = ({ step, pitch }: GridSpot) => {
     const one = stems[pitch]
@@ -95,6 +95,7 @@ export function CompositionEditor(props: CompositionEditorProps) {
   const every = cell > `${to}`.length ? 1 : GROUP
   const numbers = Array.from({ length: Math.ceil((to - from) / every) }, (_, i) => `${from + i * every + 1}`.padEnd(every * cell)).join('')
   const isEmpty = blocks.length === 0
+  const waiting = stems.filter(({ id, plays }) => plays !== 'always' && plays !== 'never' && usedStems(composition).includes(id))
 
   return (
     <>
@@ -149,7 +150,12 @@ export function CompositionEditor(props: CompositionEditorProps) {
           {compact && <Button disabled={loading || isEmpty} onClick={props.onSave}> Save </Button>}
         </Row>
         <Label>Click or drag over the bars where a stem is to play.</Label>
-        <Label>{compact ? 'Changes to a stem are heard here too.' : 'The mix is a stem of its own. When you change one of these stems, with its notes or effects, the mix follows.'}</Label>
+        <Label>{compact ? 'Changes to a stem are heard here too.' : 'It plays the stems themselves, so what you change in one of them, its notes or effects, is heard here too.'}</Label>
+        {waiting.length > 0 && (
+          <Label>
+            {`Only in its area: ${waiting.map((one) => `${stemLabel(one)} (area ${one.plays})`).join(', ')}.${compact ? '' : ' Here you hear everything.'}`}
+          </Label>
+        )}
         <Label>{TIMELINE_HINT}</Label>
       </Below>
     </>

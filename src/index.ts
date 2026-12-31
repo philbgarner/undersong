@@ -1,6 +1,8 @@
 export * from './model/types.ts'
 export * from './model/ops.ts'
-export { BPM_MAX, BPM_MIN, ECHO_BEATS, ECHO_REPEAT_MAX, FILTER_HERTZ, REVERB_SECONDS, validateCue } from './model/validate.ts'
+export { BPM_MAX, BPM_MIN, ECHO_BEATS, ECHO_REPEAT_MAX, FILTER_HERTZ, REVERB_SECONDS } from './model/limits.ts'
+export { validateCue } from './model/validate.ts'
+export { COMPOSITION_BARS_MAX, validateComposition } from './model/composition.ts'
 export { barSeconds, barStart, beatSeconds, fitLength, guessGrids, nextBoundary, positionAt, type Fit, type GridGuess, type Position } from './engine/clock.ts'
 export type { Pending } from './engine/lane.ts'
 export {

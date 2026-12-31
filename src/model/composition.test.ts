@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest'
+import { barGate, concerns, playedStems, resolvePlayed } from './composition.ts'
+import { direct, NO_DIRECTION } from './director.ts'
+import { addRule, addState, addStem, createCue, removeState, removeStem } from './ops.ts'
+import { parseProject, serializeProject } from './project.ts'
+import type { Cue } from './types.ts'
+import { validateCue } from './validate.ts'
+
+/** A piece with rain that waits for area 1, a pad that doesn't, and a whistle that is in no bar. */
+function tide(rain: number | null = 1, tide = 1): Cue {
+  let cue = createCue({ bars: 4 })
+  for (const name of ['rain', 'pad', 'whistle']) cue = addStem(cue, { name, assetId: name, volume: 0.9, reverb: 0.7 })
+  cue = addStem(cue, {
+    name: 'tide', volume: 0.5, reverb: 0.5, lowCut: 100,
+    composition: {
+      bars: 4,
+      tracks: [
+        { stem: 'rain', volume: 0.8, bars: [0, 1, 2, 3], states: ['outside'] }, { stem: 'pad', volume: 0.4, bars: [1, 2] }, { stem: 'whistle', volume: 1, bars: [] },
+      ],
+    },
+  })
+  cue = { ...addState(cue, { name: 'always', mix: tide ? { tide } : {} }), initial: 'always' }
+  cue = addState(cue, { name: 'outside', mix: rain === null ? {} : { rain } })
+  return addRule(cue, { on: 'enter', off: 'leave', target: '1', state: 'outside' })
+}
+const volumes = (cue: Cue, isOutside: boolean) => {
+  const direction = isOutside ? direct(cue, NO_DIRECTION, 'enter', '1').direction : NO_DIRECTION
+  return Object.fromEntries([...resolvePlayed(cue, playedStems(cue), direction)].map(([id, volume]) => [id.replace('\n', '/'), volume]))
+}
+
+describe('a composition', () => {
+  it('has a voice for each of its tracks, with the effects of both', () => {
+    const tracks = playedStems(tide()).filter(({ track }) => track)
+    expect(tracks.map(({ assetId, volume, reverb, lowCut }) => [assetId, volume, reverb, lowCut])).toEqual([['rain', 0.4, 1, 100], ['pad', 0.2, 1, 100]])
+  })
+
+  it('lets a track wait for its state, and never plays a stem twice', () => {
+    expect(volumes(tide(), false)).toEqual({ rain: 0, pad: 0, whistle: 0, 'tide/rain': 0, 'tide/pad': 1 })
+    expect(volumes(tide(), true)).toEqual({ rain: 0, pad: 0, whistle: 0, 'tide/rain': 1, 'tide/pad': 1 })
+    // Without the composition the stem plays by itself.
+    expect(volumes(tide(1, 0), true)).toEqual({ rain: 1, pad: 0, whistle: 0, 'tide/rain': 0, 'tide/pad': 0 })
+  })
+
+  it('knows which rules are about a track', () => {
+    const cue = tide(null)
+    const about = playedStems(cue).filter((one) => concerns(cue, cue.rules[0]!, one)).map(({ track }) => track?.stem)
+    expect(about).toEqual(['rain'])
+  })
+
+  it('is saved, and refused with what it can\'t play', () => {
+    const cue = tide()
+    const project = { assets: ['rain', 'pad', 'whistle'].map((id) => ({ id, file: `${id}.ogg` })), cues: [cue] }
+    expect(parseProject(serializeProject(project)).cues).toEqual([cue])
+    const withTracks = (tracks: object[]) => ({ ...cue, stems: [...cue.stems, { id: 'x', name: 'x', volume: 1, composition: { bars: 2, tracks } }] }) as Cue
+    expect(validateCue(withTracks([{ stem: 'tide', volume: 1, bars: [0] }]))).toHaveLength(1)
+    expect(validateCue(withTracks([{ stem: 'pad', volume: 1, bars: [2], states: ['gone'] }]))).toHaveLength(2)
+    expect(validateCue({ ...cue, stems: [...cue.stems, { id: 'x', name: 'x', volume: 1 }] })).toHaveLength(1)
+  })
+
+  it('loses what is taken out of the cue', () => {
+    const tracksOf = (cue: Cue) => cue.stems.at(-1)!.composition!.tracks
+    expect(tracksOf(removeStem(tide(), 'pad')).map(({ stem }) => stem)).toEqual(['rain', 'whistle'])
+    const without = removeState(tide(), 'outside')
+    expect(validateCue(without)).toEqual([])
+    expect(volumes(without, false)['tide/rain']).toBe(0)
+  })
+})
+
+it('opens and closes a track just before the bar line', () => {
+  const RATE = 1000
+  const gate = (from?: number, seconds?: number) => barGate({ bars: [1], of: 3 }, 2, RATE, from, seconds)
+  const whole = gate()
+  expect(whole).toHaveLength(6000)
+  expect([0, 1990, 2000, 3000, 3990, 4000, 5999].map((i) => whole[i])).toEqual([0, 0, 1, 1, 1, 0, 0])
+  expect(whole[1998]).toBeCloseTo(0.6)
+  expect(whole[3998]).toBeCloseTo(0.4)
+  // From the middle of bar 2 to the middle of bar 3, and around again.
+  const part = gate(3, 2)
+  expect([0, 500, 1000, 1990].map((i) => part[i])).toEqual([1, 1, 0, 0])
+  expect(part[1999]).toBeCloseTo(0.8)
+})

@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_ECHO, DEFAULT_REVERB } from '../effects/effects.ts'
-import { parseProject, serializeProject } from '../model/project.ts'
 import {
-  createComposition, isHeard, mixComposition, removeTrack, setCompositionBars, setHeard, setTrackVolume, usedAssets, validateComposition,
+  createComposition, isHeard, mixComposition, removeTrack, setCompositionBars, setHeard, setTrackVolume, usedStems, validateComposition,
   type Composition, type Ingredient,
 } from './index.ts'
 
@@ -16,18 +15,18 @@ const sound = (bars: number, value: (i: number) => number, sent: Partial<Ingredi
 })
 const mix = (composition: Composition, sounds: Record<string, Ingredient>, at = grid) =>
   mixComposition(composition, at, RATE, new Map(Object.entries(sounds)), effects)
-const a = { asset: 'a', volume: 1 }
+const a = { stem: 'a', volume: 1 }
 const biggestStep = (side: Float32Array) => side.reduce((most, value, i) => Math.max(most, Math.abs(value - side.at(i - 1)!)), 0)
 
 describe('editing', () => {
   const some = setHeard(createComposition(4), a, 2, 1, true)
 
   it('lets sounds in and out, whole bars at a time', () => {
-    expect(some.tracks).toEqual([{ asset: 'a', volume: 1, bars: [1, 2] }])
+    expect(some.tracks).toEqual([{ stem: 'a', volume: 1, bars: [1, 2] }])
     expect([isHeard(some, 'a', 1), isHeard(some, 'a', 3), isHeard(some, 'b', 1)]).toEqual([true, false, false])
     expect(setHeard(some, a, 2, 9, false).tracks[0]!.bars).toEqual([1])
     expect(setHeard(some, a, 1, 2, true)).toBe(some)
-    expect(usedAssets(setTrackVolume(some, 'b', 0.5))).toEqual(['a'])
+    expect(usedStems(setTrackVolume(some, 'b', 0.5))).toEqual(['a'])
     expect(removeTrack(some, 'a').tracks).toEqual([])
   })
 
@@ -41,20 +40,13 @@ describe('editing', () => {
     const known = new Set(['a'])
     expect(validateComposition(some, known)).toEqual([])
     expect(validateComposition({ ...some, bars: 0 }, known).length).toBeGreaterThan(0)
-    expect(validateComposition({ ...some, tracks: [...some.tracks, { asset: 'x', volume: -1, bars: [2, 2] }] }, known)).toHaveLength(3)
-  })
-
-  it('is saved, but never with another composition in it', () => {
-    const project = { assets: [{ id: 'a', file: 'a.ogg' }, { id: 'c', file: 'c.ogg', composition: some }], cues: [] }
-    expect(parseProject(serializeProject(project)).assets).toEqual(project.assets)
-    const nested = { id: 'd', file: 'd.ogg', composition: setHeard(createComposition(1), { asset: 'c', volume: 1 }, 0, 0, true) }
-    expect(() => serializeProject({ ...project, assets: [...project.assets, nested] })).toThrow(/can't play "c"/)
+    expect(validateComposition({ ...some, tracks: [...some.tracks, { stem: 'x', volume: -1, bars: [2, 2] }] }, known)).toHaveLength(3)
   })
 })
 
 describe('mixing', () => {
   it('plays each sound in its bars, and repeats short ones', () => {
-    const composition = setHeard(setHeard(createComposition(4), a, 0, 3, true), { asset: 'b', volume: 0.5 }, 2, 2, true)
+    const composition = setHeard(setHeard(createComposition(4), a, 0, 3, true), { stem: 'b', volume: 0.5 }, 2, 2, true)
     const [left, right] = mix(composition, { a: sound(2, (i) => (i < BAR ? 0.1 : 0.2)), b: sound(1, () => 0.4) })
     expect(left).toHaveLength(4 * BAR)
     const middles = [0, 1, 2, 3].map((bar) => left[(bar + 0.5) * BAR]!)
@@ -106,7 +98,7 @@ describe('mixing', () => {
   })
 
   it('is turned down where it would be too loud', () => {
-    const [left] = mix(setHeard(setHeard(createComposition(1), a, 0, 0, true), { asset: 'b', volume: 1 }, 0, 0, true), {
+    const [left] = mix(setHeard(setHeard(createComposition(1), a, 0, 0, true), { stem: 'b', volume: 1 }, 0, 0, true), {
       a: sound(1, () => 0.9), b: sound(1, (i) => (i < 100 ? 0.9 : 0)),
     })
     expect(left[0]).toBeCloseTo(1)

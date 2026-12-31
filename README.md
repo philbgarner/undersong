@@ -66,6 +66,29 @@ cue = { ...cue, echo: { beats: 0.75, repeat: 0.4 }, reverb: { seconds: 3 } } // 
 
 Echo and reverb come after the filters and the fades, so they ring on when a stem or a section goes. A cue whose stems use none costs nothing extra.
 
+## Compositions
+
+A composition is a stem that plays other stems, each in its own bars. It is played live, not as a finished mix, so it follows events too.
+
+```ts
+cue = addStem(cue, {
+  name: 'tide',
+  composition: {
+    bars: 32,
+    tracks: [
+      { stem: 'pad', volume: 0.5, bars: [0, 1, 2, 3] },
+      { stem: 'rain', volume: 0.8, bars: [0, 1, 2, 3, 4, 5], states: ['outdoors'] }, // only while that state is active
+    ],
+  },
+})
+```
+
+- States and rules start and stop it like any other stem, and also next to others.
+- While it plays, its stems are heard only as a part of it, in its bars. Without it, they play by themselves as their states say.
+- Two compositions that play together both play a stem that they share.
+- A track has a volume of its own, and the stem's filters, echo and reverb. Those of the composition work on all of it.
+- A composition can't play another one.
+
 ## Making loops
 
 `undersong/synth` turns notes into a loop. It is an entry of its own, as a game that only plays music doesn't need it.
@@ -85,8 +108,8 @@ const file = await encodeLoop(sound)                                        // a
   `NOTE_EFFECTS` has the limits of each.
 - `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.
 - What rings on past the end is at the start of the loop, so it repeats without a seam. The ogg file keeps that.
-- `mixComposition` puts sounds together bar by bar into one longer loop: `setHeard` says in which bars each one plays. A project
-  keeps the composition next to its file, so that it can be changed later. A composition can't play another one.
+- `setHeard` says in which bars of a composition a stem plays. `mixComposition` makes one loop of it, for a file. That is a fixed mix, with
+  every track in it whatever its states, and it is turned down where it would be too loud.
 - `encodeLoop` uses the browser's own Opus encoder. Where `canEncodeOgg()` says no, there is `wavFile`.
 - In a project, an asset can have the `pattern` it was made from, so that it can be edited again. A game doesn't need to look at it.
 
@@ -127,7 +150,7 @@ Try it at <https://philbgarner.github.io/undersong/>.
 
 A test bench: drop files in, choose which area each one plays in, and press the area buttons as a game would send events.
 Without files, make loops there: pick a sound and click notes into a grid.
-"New composition" puts stems together into one longer loop, to save as ogg or to play over other stems.
+"New composition" puts stems together bar by bar into one longer piece. A stem of an area is heard in it only while that area is on.
 
 ```bash
 npm install

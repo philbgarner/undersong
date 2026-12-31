@@ -85,7 +85,7 @@ it('lets a stem have any name, and still knows its instrument or file', () => {
 
 describe('compositions', () => {
   const base = { duration: 8, volume: 1, echo: 0, reverb: 0 }
-  const composition = setHeard(createComposition(8), { asset: 'a', volume: 1 }, 0, 3, true)
+  const composition = setHeard(createComposition(8), { stem: 'a', volume: 1 }, 0, 3, true)
   const bench: Bench = {
     ...EMPTY_BENCH,
     stems: [
@@ -96,8 +96,9 @@ describe('compositions', () => {
 
   it('are saved, and as long as their bars', () => {
     const project = parseProject(serializeProject(benchProject(bench, new Map([['c', '.ogg']]))))
-    expect(project.assets[2]).toEqual({ id: 'c', file: 'Mix.ogg', composition })
-    expect(projectBench(project, new Map([['a', 8], ['b', 8], ['c', 16]]))).toEqual(bench)
+    expect(project.assets.map(({ id }) => id)).toEqual(['a', 'b'])
+    expect(project.cues[0]!.stems[2]).toEqual({ id: 'c', name: 'Mix', volume: 1, composition })
+    expect(projectBench(project, new Map([['a', 8], ['b', 8]]))).toEqual(bench)
     expect(withDurations({ ...bench, bpm: 60 }).stems.map(({ duration }) => duration)).toEqual([8, 8, 32])
     expect(stemSource(bench.stems[2]!)).toBe('Composition')
   })
@@ -108,10 +109,29 @@ describe('compositions', () => {
     expect(withoutStem(bench, 'a').stems.map((stem) => stem.composition?.tracks)).toEqual([undefined, []])
   })
 
-  it('tell when a stem of theirs would be heard twice', () => {
-    expect(doubled(bench).map(({ own }) => own.map(({ id }) => id))).toEqual([['a']])
-    expect(doubled({ ...bench, mode: 'loops' })).toEqual([])
-    expect(doubled({ ...bench, stems: bench.stems.map((stem) => (stem.id === 'a' ? { ...stem, plays: 'never' } : stem)) })).toEqual([])
+  it('let a stem of an area wait for it, in both modes', () => {
+    const stems = bench.stems.map((stem) => (stem.id === 'a' ? { ...stem, plays: '2' as const } : stem))
+    for (const mode of ['layers', 'loops'] as const) {
+      const one: Bench = { ...bench, mode, stems }
+      const cue = benchCue(one)
+      expect(validateCue(cue)).toEqual([])
+      expect(cue.stems.find(({ id }) => id === 'c')!.composition!.tracks).toEqual([{ stem: 'a', volume: 1, bars: [0, 1, 2, 3], states: ['area-2'] }])
+      const back = projectBench(parseProject(serializeProject(benchProject(one))), new Map([['a', 8], ['b', 8]]))
+      expect(new Map(back.stems.map((stem) => [stem.id, stem]))).toEqual(new Map(stems.map((stem) => [stem.id, stem])))
+    }
+    // On its own screen all of it is heard, and a stem on its own screen isn't bound to the bars of a composition.
+    const tracks = (id: string) => benchCue(editingBench({ ...bench, stems }, id, id !== 'c')).stems.find((stem) => stem.id === 'c')!.composition!.tracks
+    expect(tracks('c')[0]!.states).toBeUndefined()
+    expect(tracks('a')).toEqual([])
+  })
+
+  it('tell when two of them would play a stem twice', () => {
+    const other = { ...bench.stems[2]!, id: 'd', name: 'Mix 2', plays: '2' as const }
+    expect(doubled(bench)).toEqual([])
+    const two = { ...bench, stems: [...bench.stems, other] }
+    expect(doubled(two).map(({ pair, both }) => [...pair, ...both].map(({ id }) => id))).toEqual([['c', 'd', 'a']])
+    expect(doubled({ ...two, mode: 'loops' })).toEqual([])
+    expect(doubled({ ...two, stems: [...bench.stems, { ...other, plays: 'never' }] })).toEqual([])
   })
 })
 

@@ -1,7 +1,7 @@
 // Filters, echo and reverb as plain calculations. The engine builds the same filters and echo from audio nodes and plays reverbImpulse, and
 // the synth runs these over its samples, so both sound alike.
 import type { Echo, Reverb, Stem } from '../model/types.ts'
-import { FILTER_HERTZ } from '../model/validate.ts'
+import { FILTER_HERTZ } from '../model/limits.ts'
 
 export const DEFAULT_ECHO: Echo = { beats: 0.75, repeat: 0.4 }
 export const DEFAULT_REVERB: Reverb = { seconds: 2 }

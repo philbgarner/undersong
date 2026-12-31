@@ -1,5 +1,4 @@
-import type { Cue, Echo, MixState, Reverb, Rule, Section, Stem } from './types.ts'
-import { validateComposition, type Composition } from '../synth/composition.ts'
+import type { Composition, Cue, Echo, MixState, Reverb, Rule, Section, Stem, Track } from './types.ts'
 import { INSTRUMENT_RANGES } from '../synth/presets.ts'
 import { validatePattern } from '../synth/pattern.ts'
 import type { Chords, Drum, Instrument, Note, NoteEffect, Pattern, PlacedChord, Tone } from '../synth/types.ts'
@@ -14,8 +13,6 @@ export interface Asset {
   file: string
   /** The notes it was made from, for a sound that was made here. */
   pattern?: Pattern
-  /** The other sounds it was mixed from, and when each is heard. */
-  composition?: Composition
 }
 
 /** Everything but the audio itself: what `project.json` holds, and what a game needs next to its own sounds. */
@@ -43,15 +40,11 @@ export function validateProject({ assets, cues }: Project): string[] {
   const problems: string[] = []
   const ids = new Set<string>()
   const files: string[] = []
-  // A composition of compositions could end up in itself.
-  const playable = new Set(assets.filter(({ composition }) => !composition).map(({ id }) => id))
-  for (const { id, file, pattern, composition } of assets) {
+  for (const { id, file, pattern } of assets) {
     if (ids.has(id)) problems.push(`Two sounds have the id "${id}"`)
     if (file !== uniqueFileName(file, [])) problems.push(`"${file}" can't be a file name`)
     else if (file !== uniqueFileName(file, files)) problems.push(`Two sounds have the file name "${file}"`)
     if (pattern) problems.push(...validatePattern(pattern).map((problem) => `${file}: ${problem}`))
-    if (composition) problems.push(...validateComposition(composition, playable).map((problem) => `${file}: ${problem}`))
-    if (composition && pattern) problems.push(`${file}: a sound can't be made from both notes and other sounds`)
     ids.add(id)
     files.push(file)
   }
@@ -61,7 +54,7 @@ export function validateProject({ assets, cues }: Project): string[] {
     cueIds.add(cue.id)
     problems.push(...validateCue(cue).map((problem) => `${cue.name}: ${problem}`))
     for (const { name, assetId } of cue.stems) {
-      if (!ids.has(assetId)) problems.push(`${cue.name}: stem "${name}" uses the sound "${assetId}", which doesn't exist`)
+      if (assetId !== undefined && !ids.has(assetId)) problems.push(`${cue.name}: stem "${name}" uses the sound "${assetId}", which doesn't exist`)
     }
   }
   return problems
@@ -110,10 +103,30 @@ function optional<K extends string, T>(from: Fields, key: K, where: string, read
   return (from[key] === undefined ? {} : { [key]: read(from, key, where) }) as { [key in K]?: T }
 }
 
+function listOf<T extends 'number' | 'string'>(from: Fields, key: string, where: string, type: T) {
+  const value = from[key]
+  if (!Array.isArray(value) || !value.every((item) => typeof item === type)) throw new Error(`${where} has no list of ${type}s "${key}"`)
+  return value as (T extends 'number' ? number : string)[]
+}
+
+const readTrack = (from: Fields, where: string): Track => ({
+  stem: text(from, 'stem', where),
+  volume: number(from, 'volume', where),
+  bars: listOf(from, 'bars', where, 'number'),
+  ...optional(from, 'states', where, (track, key, place) => listOf(track, key, place, 'string')),
+})
+
+function readComposition(from: Fields, key: string, asWhere: string): Composition {
+  const where = `${asWhere}, ${key}`
+  const composition = fields(from[key], where)
+  return { bars: number(composition, 'bars', where), tracks: list(composition, 'tracks', where, readTrack) }
+}
+
 const readStem = (from: Fields, where: string): Stem => ({
   id: text(from, 'id', where),
   name: text(from, 'name', where),
-  assetId: text(from, 'assetId', where),
+  ...optional(from, 'assetId', where, text),
+  ...optional(from, 'composition', where, readComposition),
   volume: number(from, 'volume', where),
   ...optional(from, 'section', where, text),
   ...optional(from, 'lowCut', where, number),
@@ -245,22 +258,10 @@ function readPattern(asset: Fields, key: string, asWhere: string): Pattern {
   }
 }
 
-function readComposition(asset: Fields, key: string, asWhere: string): Composition {
-  const where = `${asWhere}, ${key}`
-  const from = fields(asset[key], where)
-  const readTrack = (track: Fields, place: string) => {
-    const { bars } = track
-    if (!Array.isArray(bars) || !bars.every((bar) => typeof bar === 'number')) throw new Error(`${place} has no list of numbers "bars"`)
-    return { asset: text(track, 'asset', place), volume: number(track, 'volume', place), bars: bars as number[] }
-  }
-  return { bars: number(from, 'bars', where), tracks: list(from, 'tracks', where, readTrack) }
-}
-
 const readAsset = (from: Fields, where: string): Asset => ({
   id: text(from, 'id', where),
   file: text(from, 'file', where),
   ...optional(from, 'pattern', where, readPattern),
-  ...optional(from, 'composition', where, readComposition),
 })
 
 /** Reads what serializeProject wrote. Throws, saying what is wrong, on anything else. */

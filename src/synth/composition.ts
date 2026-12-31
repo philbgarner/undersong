@@ -1,45 +1,28 @@
-// A composition plays other sounds one after the other and together, bar by bar, and makes one loop of them.
+// Making a composition: editing its bars, and mixing it down to one loop for a file. The engine plays it without that.
 import { activeFilters, echo, echoRepeats, filter, FILTER_MEMORY, reverb, type Filters, type Stereo } from '../effects/effects.ts'
 import { barSeconds, beatSeconds, fitLength } from '../engine/clock.ts'
-import type { Echo, Grid, Reverb } from '../model/types.ts'
+import { BAR_FADE, COMPOSITION_BARS_MAX } from '../model/composition.ts'
+import type { Composition, Echo, Grid, Reverb, Track } from '../model/types.ts'
 
-export const COMPOSITION_BARS_MAX = 64
-/** Where a sound comes in or goes, it fades just before the bar line, so that the first beat keeps its attack. In seconds. */
-const FADE = 0.005
 /** An effect is worked out from this much before the loop, next to how long it rings. */
 const SETTLE = 1.25
-
-export interface Track {
-  /** The id of the asset it plays. That one is never a composition itself. */
-  asset: string
-  /** 1 is as recorded. */
-  volume: number
-  /** The bars it is heard in, from 0 and in order. */
-  bars: readonly number[]
-}
-
-export interface Composition {
-  /** Its length. A shorter sound repeats, in step with the composition's own start. */
-  bars: number
-  tracks: readonly Track[]
-}
 
 export const createComposition = (bars: number): Composition => ({
   bars: Math.max(1, Math.min(COMPOSITION_BARS_MAX, Math.round(bars))), tracks: [],
 })
 
-export const isHeard = ({ tracks }: Composition, asset: string, bar: number) =>
-  tracks.some((track) => track.asset === asset && track.bars.includes(bar))
+export const isHeard = ({ tracks }: Composition, stem: string, bar: number) =>
+  tracks.some((track) => track.stem === stem && track.bars.includes(bar))
 
-/** The assets that are heard somewhere in it. */
-export const usedAssets = ({ tracks }: Composition) => tracks.filter(({ bars }) => bars.length > 0).map(({ asset }) => asset)
+/** The stems that are heard somewhere in it. */
+export const usedStems = ({ tracks }: Composition) => tracks.filter(({ bars }) => bars.length > 0).map(({ stem }) => stem)
 
-/** Lets a sound be heard, or not, from one bar up to and with another. A sound that is new to it gets `volume`. */
+/** Lets a stem be heard, or not, from one bar up to and with another. A stem that is new to it gets `volume`. */
 export function setHeard(
-  composition: Composition, { asset, volume }: Pick<Track, 'asset' | 'volume'>, from: number, to: number, heard: boolean,
+  composition: Composition, { stem, volume }: Pick<Track, 'stem' | 'volume'>, from: number, to: number, heard: boolean,
 ): Composition {
   const [first, last] = [Math.max(0, Math.min(from, to)), Math.min(composition.bars - 1, Math.max(from, to))]
-  const known = composition.tracks.find((track) => track.asset === asset)
+  const known = composition.tracks.find((track) => track.stem === stem)
   if (!known && !heard) return composition
   const bars = new Set(known?.bars)
   for (let bar = first; bar <= last; bar++) {
@@ -47,14 +30,14 @@ export function setHeard(
     else bars.delete(bar)
   }
   if (known && bars.size === known.bars.length && known.bars.every((bar) => bars.has(bar))) return composition
-  const track: Track = { asset, volume: known?.volume ?? volume, bars: [...bars].sort((a, b) => a - b) }
+  const track: Track = { stem, volume, ...known, bars: [...bars].sort((a, b) => a - b) }
   return { ...composition, tracks: known ? composition.tracks.map((one) => (one === known ? track : one)) : [...composition.tracks, track] }
 }
 
-export function setTrackVolume(composition: Composition, asset: string, volume: number): Composition {
+export function setTrackVolume(composition: Composition, stem: string, volume: number): Composition {
   const { tracks } = composition
-  if (!tracks.some((track) => track.asset === asset)) return { ...composition, tracks: [...tracks, { asset, volume, bars: [] }] }
-  return { ...composition, tracks: tracks.map((track) => (track.asset === asset ? { ...track, volume } : track)) }
+  if (!tracks.some((track) => track.stem === stem)) return { ...composition, tracks: [...tracks, { stem, volume, bars: [] }] }
+  return { ...composition, tracks: tracks.map((track) => (track.stem === stem ? { ...track, volume } : track)) }
 }
 
 /** Longer: the bars there are repeat. Shorter: the last ones go. */
@@ -64,29 +47,11 @@ export function setCompositionBars(composition: Composition, bars: number): Comp
   return { ...composition, bars, tracks }
 }
 
-/** For an asset that is no longer there. */
-export const removeTrack = (composition: Composition, asset: string): Composition =>
-  composition.tracks.some((track) => track.asset === asset)
-    ? { ...composition, tracks: composition.tracks.filter((track) => track.asset !== asset) }
+/** For a stem that is no longer there. */
+export const removeTrack = (composition: Composition, stem: string): Composition =>
+  composition.tracks.some((track) => track.stem === stem)
+    ? { ...composition, tracks: composition.tracks.filter((track) => track.stem !== stem) }
     : composition
-
-/** What is wrong with a composition, in words. `assets` are those it may play. Empty when it can be mixed. */
-export function validateComposition({ bars, tracks }: Composition, assets: ReadonlySet<string>): string[] {
-  const problems: string[] = []
-  const isBars = Number.isInteger(bars) && bars >= 1 && bars <= COMPOSITION_BARS_MAX
-  if (!isBars) problems.push(`A composition must have from 1 to ${COMPOSITION_BARS_MAX} bars`)
-  const seen = new Set<string>()
-  for (const { asset, volume, bars: heard } of tracks) {
-    if (!assets.has(asset)) problems.push(`A composition can't play "${asset}"`)
-    if (seen.has(asset)) problems.push(`A composition has "${asset}" twice`)
-    seen.add(asset)
-    if (!(Number.isFinite(volume) && volume >= 0)) problems.push(`The volume of "${asset}" must be 0 or more`)
-    if (!heard.every((bar, i) => Number.isInteger(bar) && bar >= 0 && bar < bars && (i === 0 || bar > (heard[i - 1] as number)))) {
-      problems.push(`The bars of "${asset}" are out of range`)
-    }
-  }
-  return problems
-}
 
 /** A sound that a composition plays, at the sample rate of the mix. */
 export interface Ingredient extends Filters {
@@ -147,12 +112,12 @@ export function mixComposition(
   const mix: Stereo = [silence(), silence()]
   let toEcho: Stereo | null = null
   let toReverb: Float32Array | null = null
-  const fade = Math.min(bar / 2, FADE * sampleRate)
+  const fade = Math.min(bar / 2, BAR_FADE * sampleRate)
 
-  for (const { asset, volume, bars: heard } of tracks) {
-    const ingredient = ingredients.get(asset)
+  for (const { stem, volume, bars: heard } of tracks) {
+    const ingredient = ingredients.get(stem)
     if (heard.length === 0 || volume === 0) continue
-    if (!ingredient) throw new Error(`The sound of "${asset}" is missing`)
+    if (!ingredient) throw new Error(`The sound of "${stem}" is missing`)
     const channels = ingredient.channels.map((side) => loopFiltered(side, sampleRate, ingredient))
     const length = channels[0]?.length ?? 0
     const own = fitLength(grid, length / sampleRate).bars

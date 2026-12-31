@@ -33,7 +33,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Compose',
-    text: 'File > New composition (C) puts your stems together into one longer loop. Click the bars where each one plays. The result is a stem of its own, to play over others, and "Save as ogg" makes it a file.',
+    text: 'File > New composition (C) puts your stems together into one longer loop. Click the bars where each one plays. A stem that is set to an area is heard in it only while that area is on. "Save as ogg" makes a fixed mix.',
   },
   {
     title: 'Save it',

@@ -1,6 +1,6 @@
 // The bench is simpler than a cue: every stem plays always, never, or while the player is in one area. An area either
 // adds its stems to the others, or its stems take the place of what played.
-import { patternSeconds, PRESETS, removeTrack, usedAssets, type Composition, type Pattern } from '../../src/synth/index.ts'
+import { patternSeconds, PRESETS, removeTrack, usedStems, type Composition, type Pattern } from '../../src/synth/index.ts'
 import {
   addRule, addSection, addState, addStem, createCue, DEFAULT_ECHO, DEFAULT_REVERB, FILTER_HERTZ, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
   type Echo, type Filters, type Project, type Quantize, type Reverb, type Stem,
@@ -32,7 +32,7 @@ export interface BenchStem {
   highCut?: number
   /** The notes of a loop that was made here. */
   pattern?: Pattern
-  /** The stems it is a mix of, and when each is heard. */
+  /** The stems it plays, and when. Which of them wait for an area is not in here: that follows from their own `plays`. */
   composition?: Composition
 }
 
@@ -109,8 +109,18 @@ const filtersOf = ({ lowCut = FILTER_HERTZ.min, highCut = FILTER_HERTZ.max }: { 
 
 export const hasEffects = (stem: BenchStem) => stem.echo > 0 || stem.reverb > 0 || Object.keys(filtersOf(stem)).length > 0
 
-const cueStem = ({ id, name, volume, echo, reverb, lowCut, highCut }: BenchStem, section?: string): Stem => ({
-  id, name, volume, assetId: id,
+/** The composition as the engine plays it: a stem of an area is heard in it only while that area is on. */
+const liveComposition = (composition: Composition, stems: readonly BenchStem[]): Composition => ({
+  ...composition,
+  tracks: composition.tracks.map((track) => {
+    const plays = stems.find(({ id }) => id === track.stem)?.plays ?? 'never'
+    return plays === 'always' || plays === 'never' ? track : { ...track, states: [areaId(plays)] }
+  }),
+})
+
+const cueStem = ({ id, name, volume, echo, reverb, lowCut, highCut, composition }: BenchStem, stems: readonly BenchStem[], section?: string): Stem => ({
+  id, name, volume,
+  ...(composition ? { composition: liveComposition(composition, stems) } : { assetId: id }),
   ...filtersOf({ lowCut, highCut }),
   ...(section === undefined ? {} : { section }),
   ...(echo > 0 ? { echo } : {}),
@@ -126,7 +136,16 @@ export function editingBench(bench: Bench, id: string, withOthers: boolean): Ben
     if (bench.mode === 'loops') return plays === place && plays !== 'never' ? 'always' : 'never'
     return plays
   }
-  return { ...bench, mode: 'layers', stems: bench.stems.map((stem) => ({ ...stem, plays: stem.id === id ? 'always' : others(stem.plays) })) }
+  return {
+    ...bench,
+    mode: 'layers',
+    stems: bench.stems.map((stem) => ({
+      ...stem,
+      plays: stem.id === id ? 'always' : others(stem.plays),
+      // It is heard by itself, not only in the bars that a composition gives it.
+      ...(stem.composition ? { composition: removeTrack(stem.composition, id) } : {}),
+    })),
+  }
 }
 
 /** The bench at another tempo or with other notes: the loops made here are as long as their bars then. */
@@ -154,7 +173,7 @@ export function withCopy(bench: Bench, id: string, copyId: string): Bench {
 
 /** The compositions that play a stem somewhere. */
 export const compositionsWith = ({ stems }: Pick<Bench, 'stems'>, id: string) =>
-  stems.filter(({ composition }) => composition && usedAssets(composition).includes(id))
+  stems.filter(({ composition }) => composition && usedStems(composition).includes(id))
 
 /** Takes out a stem, also from the compositions that play it. */
 export const withoutStem = (bench: Bench, id: string): Bench => ({
@@ -163,16 +182,16 @@ export const withoutStem = (bench: Bench, id: string): Bench => ({
     .map((stem) => (stem.composition ? { ...stem, composition: removeTrack(stem.composition, id) } : stem)),
 })
 
-/** Compositions that can be heard together with stems they play themselves: those are then heard twice. */
-export function doubled({ mode, stems }: Pick<Bench, 'mode' | 'stems'>): { stem: BenchStem; own: BenchStem[] }[] {
+/** Pairs of compositions that can be heard together and have some of the same stems: those are then heard twice. */
+export function doubled({ mode, stems }: Pick<Bench, 'mode' | 'stems'>): { pair: [BenchStem, BenchStem]; both: BenchStem[] }[] {
   const together = (a: Plays, b: Plays) =>
-    a !== 'never' && b !== 'never' && (a === b || (mode === 'layers' && (a === 'always' || b === 'always')))
-  return stems.flatMap((stem) => {
-    if (!stem.composition) return []
-    const used = usedAssets(stem.composition)
-    const own = stems.filter(({ id, plays }) => used.includes(id) && together(stem.plays, plays))
-    return own.length > 0 ? [{ stem, own }] : []
-  })
+    a !== 'never' && b !== 'never' && (mode === 'layers' || a === b)
+  const mixes = stems.filter(({ composition }) => composition)
+  return mixes.flatMap((one, i) => mixes.slice(i + 1).flatMap((other) => {
+    if (!together(one.plays, other.plays)) return []
+    const both = stems.filter(({ id }) => [one, other].every(({ composition }) => composition && usedStems(composition).includes(id)))
+    return both.length > 0 ? [{ pair: [one, other] as [BenchStem, BenchStem], both }] : []
+  }))
 }
 
 /** Every place is a section, with the stems that play there. An area without stems changes nothing. */
@@ -185,20 +204,20 @@ function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Benc
     if (own.length > 0) {
       const length = Math.max(...own.map((stem) => fitLength({ bpm, beatsPerBar }, stem.duration).bars))
       cue = addSection(cue, { id, name, bars: length })
-      for (const stem of own) cue = addStem(cue, cueStem(stem, id))
+      for (const stem of own) cue = addStem(cue, cueStem(stem, stems, id))
     }
     cue = addState(cue, { id, name, ...(own.length > 0 ? { section: id } : {}) })
     if (plays !== 'always') cue = addRule(cue, { on: 'enter', off: 'leave', target: plays, state: id, quantize, fade })
   }
   // Silent, but still shown.
-  for (const stem of stems) if (stem.plays === 'never') cue = addStem(cue, cueStem(stem))
+  for (const stem of stems) if (stem.plays === 'never') cue = addStem(cue, cueStem(stem, stems))
   return { ...cue, initial: 'always' }
 }
 
 function layersCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
   const mixOf = (plays: Plays) => Object.fromEntries(stems.filter((stem) => stem.plays === plays).map(({ id }) => [id, 1]))
   let cue = createCue({ id: 'bench', name: 'Bench', bpm, beatsPerBar, bars })
-  for (const stem of stems) cue = addStem(cue, cueStem(stem))
+  for (const stem of stems) cue = addStem(cue, cueStem(stem, stems))
   cue = { ...addState(cue, { id: 'always', name: 'Always', mix: mixOf('always') }), initial: 'always' }
   for (const area of areaList(areas)) {
     cue = addState(cue, { id: areaId(area), name: `Area ${area}`, mix: mixOf(area) })
@@ -210,12 +229,13 @@ function layersCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Ben
 /** The bench as it is saved. `endings` has what comes after the name of a loop that was made here, such as ".ogg", by its id. */
 export function benchProject(bench: Bench, endings: ReadonlyMap<string, string> = new Map()): Project {
   const files: string[] = []
-  const assets = bench.stems.map((stem) => {
-    const { id, pattern, composition } = stem
+  // A composition is in the cue. It has no sound of its own.
+  const assets = bench.stems.filter(({ composition }) => !composition).map((stem) => {
+    const { id, pattern } = stem
     // A file keeps its own name, whatever the stem is called.
     const file = uniqueFileName(isMade(stem) ? stemLabel(stem) + (endings.get(id) ?? '') : stemSource(stem), files)
     files.push(file)
-    return { id, file, ...(pattern ? { pattern } : {}), ...(composition ? { composition } : {}) }
+    return { id, file, ...(pattern ? { pattern } : {}) }
   })
   const cue = { ...benchCue(bench), id: uniqueId(bench.name, []), name: bench.name }
   return { assets, cues: [cue], ...(bench.credits.trim() ? { credits: bench.credits } : {}) }
@@ -232,9 +252,10 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
     const place = mode === 'loops' ? section : cue.states.find((state) => Object.hasOwn(state.mix, stem))?.id
     return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? 'never')
   }
-  const stems = cue.stems.map(({ id, name, volume, section, echo = 0, reverb = 0, lowCut, highCut }): BenchStem => {
-    const { pattern, composition, file } = project.assets.find((asset) => asset.id === id) ?? {}
-    return { id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : composition ? { composition } : { file }) }
+  const stems = cue.stems.map(({ id, name, volume, section, echo = 0, reverb = 0, lowCut, highCut, composition: live }): BenchStem => {
+    const composition = live && { ...live, tracks: live.tracks.map(({ stem, volume, bars }) => ({ stem, volume, bars })) }
+    const { pattern, file } = project.assets.find((asset) => asset.id === id) ?? {}
+    return { id, name, volume, duration: composition ? patternSeconds(composition, cue) : (durations.get(id) ?? 0), plays: placeOf(id, section), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : composition ? { composition } : { file }) }
   })
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
   const bench: Bench = {

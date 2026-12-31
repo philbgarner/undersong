@@ -1,13 +1,6 @@
+import { validateComposition } from './composition.ts'
+import { BPM_MAX, BPM_MIN, ECHO_BEATS, ECHO_REPEAT_MAX, FILTER_HERTZ, REVERB_SECONDS } from './limits.ts'
 import { QUANTIZE, type Cue } from './types.ts'
-
-export const BPM_MIN = 20
-export const BPM_MAX = 400
-export const ECHO_BEATS = { min: 0.125, max: 4 }
-/** With more, the repeats would hardly end. */
-export const ECHO_REPEAT_MAX = 0.8
-export const REVERB_SECONDS = { min: 0.2, max: 8 }
-/** What can be heard. A filter at the end of it takes nothing away. */
-export const FILTER_HERTZ = { min: 20, max: 20_000 }
 
 const isVolume = (value: number) => Number.isFinite(value) && value >= 0
 const isAmount = (value: number | undefined) => value === undefined || (value >= 0 && value <= 1)
@@ -44,6 +37,8 @@ export function validateCue(cue: Cue): string[] {
   const states = unique('state', cue.states)
   const sections = unique('section', cue.sections ?? [])
   unique('rule', cue.rules)
+  // A composition of compositions could end up in itself.
+  const playable = new Set(cue.stems.filter(({ composition }) => !composition).map(({ id }) => id))
 
   const inSection = (what: string, section: string | undefined) =>
     check(section === undefined || sections.has(section), `${what} uses the section "${section}", which doesn't exist`)
@@ -58,6 +53,12 @@ export function validateCue(cue: Cue): string[] {
     check(isAmount(stem.echo), `The echo of stem "${stem.name}" must be from 0 to 1`)
     check(isAmount(stem.reverb), `The reverb of stem "${stem.name}" must be from 0 to 1`)
     inSection(`Stem "${stem.name}"`, stem.section)
+    check((stem.assetId === undefined) !== (stem.composition === undefined), `Stem "${stem.name}" must have either a sound or a composition`)
+    if (!stem.composition) continue
+    for (const problem of validateComposition(stem.composition, playable)) check(false, `${stem.name}: ${problem}`)
+    for (const state of stem.composition.tracks.flatMap((track) => track.states ?? [])) {
+      check(states.has(state), `Stem "${stem.name}" uses the state "${state}", which doesn't exist`)
+    }
   }
   for (const state of cue.states) {
     inSection(`State "${state.name}"`, state.section)

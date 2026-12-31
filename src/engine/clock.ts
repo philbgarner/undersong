@@ -1,5 +1,5 @@
 import type { Grid, Quantize } from '../model/types.ts'
-import { BPM_MAX, BPM_MIN } from '../model/validate.ts'
+import { BPM_MAX, BPM_MIN } from '../model/limits.ts'
 
 /** Closer to a boundary than this counts as on it: times are sums of floating-point numbers. */
 const EPSILON = 1e-6

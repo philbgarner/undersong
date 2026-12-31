@@ -31,11 +31,12 @@ export function updateStem(cue: Cue, id: string, change: Partial<Omit<Stem, 'id'
   return { ...cue, stems: patch(cue.stems, id, change) }
 }
 
-/** Also takes it out of every state. */
+/** Also takes it out of every state and composition. */
 export function removeStem(cue: Cue, id: string): Cue {
   return {
     ...cue,
-    stems: cue.stems.filter((stem) => stem.id !== id),
+    stems: cue.stems.filter((stem) => stem.id !== id).map((stem) => (stem.composition
+      ? { ...stem, composition: { ...stem.composition, tracks: stem.composition.tracks.filter((track) => track.stem !== id) } } : stem)),
     states: cue.states.map((state) => (Object.hasOwn(state.mix, id) ? { ...state, mix: without(state.mix, id) } : state)),
   }
 }
@@ -77,12 +78,18 @@ export function setStateVolume(cue: Cue, stateId: string, stemId: string, volume
   return { ...cue, states: patch(cue.states, stateId, { mix }) }
 }
 
-/** Also removes the rules that use it. */
+/** Also removes the rules that use it. A track that waits for no other state is not heard any more. */
 export function removeState(cue: Cue, id: string): Cue {
   const { initial, ...rest } = cue
   return {
     ...rest,
     ...(initial !== undefined && initial !== id ? { initial } : {}),
+    stems: cue.stems.map((stem) => {
+      const { composition } = stem
+      if (!composition?.tracks.some(({ states }) => states?.includes(id))) return stem
+      const tracks = composition.tracks.map((track) => (track.states ? { ...track, states: track.states.filter((state) => state !== id) } : track))
+      return { ...stem, composition: { ...composition, tracks } }
+    }),
     states: cue.states.filter((state) => state.id !== id),
     rules: cue.rules.filter((rule) => rule.state !== id),
   }
