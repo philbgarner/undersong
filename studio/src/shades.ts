@@ -30,7 +30,8 @@ export const oppositeOf = (surface: Color): Color => (isDark(surface) ? fromHue(
 export function vignetteOf(surface: Color, raised: Color): { middle: Color; corner: Color } {
   return isDark(surface)
     ? { middle: mixColor(surface, raised, 0.45), corner: mixColor(surface, '#000000', 0.5) }
-    : { middle: mixColor(surface, '#ffffff', 0.4), corner: mixColor(surface, raised, 0.75) }
+    // Light needs a bigger difference to be seen. Past the colour of buttons, so that those still stand out at the edges.
+    : { middle: mixColor(surface, '#ffffff', 0.6), corner: mixColor(raised, '#000000', 0.07) }
 }
 
 const LEVELS = 48
