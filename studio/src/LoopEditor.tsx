@@ -5,7 +5,7 @@ import {
   Button, Checkbox, Column, Dropdown, Label, RadioGroup, Row, Slider, Spacer, TextField, useGrid, useShortcut,
 } from 'atomic-tui/react'
 import {
-  changeInstrument, copyNotes, isInScale, noteAt, NOTE_EFFECT_KINDS, NOTE_EFFECTS, NOTE_NAMES, pasteNotes, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, placeClip, PRESETS, putNote, removeNote, setBars,
+  changeInstrument, chordAt, chordName, copyNotes, isInScale, noteAt, NOTE_EFFECT_KINDS, NOTE_EFFECTS, NOTE_NAMES, pasteNotes, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, placeClip, PRESETS, putNote, removeNote, setBars,
   setKey, setNoteEffect, setStepsPerBeat, STEPS_PER_BEAT, stepsBetween, withPreset, type Clip, type ClipPlace, type Instrument, type Note, type NoteEffectKind, type Pattern, type ScaleId, type Tone,
 } from '../../src/synth/index.ts'
 import { Panel } from './frames.ts'
@@ -13,7 +13,7 @@ import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
 import { ChordBar } from './ChordBar.tsx'
 import { EnvelopeShape } from './EnvelopeShape.ts'
 import { InstrumentDialog } from './InstrumentDialog.tsx'
-import { EFFECT_ITEMS, effectFromSlider, effectToSlider } from './noteEffectItems.ts'
+import { EFFECT_ITEMS, effectFromSlider, effectText, effectToSlider } from './noteEffectItems.ts'
 import { GRID_LABEL, NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
 import { ENVELOPES, fromSlider, percent, presetInstrument, SOFT, time, toSlider, withLength } from './sound.ts'
 import { ToneDialog, type Source } from './ToneDialog.tsx'
@@ -268,8 +268,20 @@ export function LoopEditor(props: LoopEditorProps) {
   useShortcut('ArrowRight', () => nudgeGhost(1, 0), { enabled: isPasting })
   useShortcut('ArrowUp', () => nudgeGhost(0, 1), { enabled: isPasting })
   useShortcut('ArrowDown', () => nudgeGhost(0, -1), { enabled: isPasting })
+  const placeName = (at: number) =>
+    `Bar ${Math.floor(at / perBar) + 1}, beat ${Math.floor((at % perBar) / stepsPerBeat) + 1}${at % stepsPerBeat ? ` + ${at % stepsPerBeat}/${stepsPerBeat}` : ''}`
+  const noteTip = (note: Note): string[] => {
+    const chord = note.chord ? chordAt(pattern, note.step) : undefined
+    const beatsLong = Math.round((note.length / stepsPerBeat) * 100) / 100
+    return [
+      drums ? drums[note.pitch]?.name ?? '' : `${pitchName(note.pitch)}${chord ? `, in the chord ${chordName(pattern, chord)}` : ''}`,
+      placeName(note.step),
+      isDrums ? `Volume ${percent(note.volume)}` : `${beatsLong} ${beatsLong === 1 ? 'beat' : 'beats'} long, volume ${percent(note.volume)}`,
+      ...(note.effect ? [`${EFFECT_ITEMS[note.effect.kind].sign} ${effectText(note.effect)}`] : []),
+    ]
+  }
   const ghostPlace = ghost && ghostAt && [
-    `Bar ${Math.floor(ghost.from / perBar) + 1}, beat ${Math.floor((ghost.from % perBar) / stepsPerBeat) + 1}${ghost.from % stepsPerBeat ? ` + ${ghost.from % stepsPerBeat}/${stepsPerBeat}` : ''}`,
+    placeName(ghost.from),
     ...(isDrums ? [] : [ghostAt.up === 0 ? 'same pitch' : `${Math.abs(ghostAt.up)} ${ghostAt.up > 0 ? 'higher' : 'lower'}`]),
   ].join(', ')
 
@@ -445,7 +457,7 @@ export function LoopEditor(props: LoopEditorProps) {
         <NoteGrid
           rows={shown} notes={notes} from={from} to={to} cell={cell} stepsPerBeat={stepsPerBeat} stepsPerBar={perBar} isDrums={isDrums}
           onPress={press} onDrag={move} onRelease={release} onScroll={scroll} onStretch={stretch}
-          ghost={ghost ?? undefined} onHover={holdGhostAt}
+          ghost={ghost ?? undefined} onHover={holdGhostAt} tipOf={noteTip}
         />
       </Timeline>
       <Below>

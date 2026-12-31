@@ -1,5 +1,5 @@
 // The effects of single notes, as they are shown: a name, a sign on the note, and a slider.
-import { NOTE_EFFECTS, type NoteEffectKind } from '../../src/synth/index.ts'
+import { NOTE_EFFECTS, type NoteEffect, type NoteEffectKind } from '../../src/synth/index.ts'
 import { percent, time } from './sound.ts'
 
 interface EffectItem {
@@ -9,6 +9,14 @@ interface EffectItem {
   /** What the slider sets. */
   slider: string
   format(amount: number): string
+  /** The amount in a sentence. Left out: what the slider sets, and its value. */
+  words?(amount: number): string
+}
+
+/** What an effect does to a note, such as "Vibrato: depth 0.5 st". */
+export function effectText({ kind, amount }: NoteEffect): string {
+  const { label, slider, format, words } = EFFECT_ITEMS[kind]
+  return `${label}: ${words ? words(amount) : `${slider.toLowerCase()} ${format(amount)}`}`
 }
 
 const perSecond = (amount: number) => `${Math.round(amount)}/s`
@@ -17,11 +25,11 @@ export const EFFECT_ITEMS: Readonly<Record<NoteEffectKind, EffectItem>> = {
   slide: { label: 'Slide (portamento)', sign: '/', slider: 'Takes', format: time },
   arpeggio: { label: 'Arpeggio', sign: '♫', slider: 'Speed', format: perSecond },
   vibrato: { label: 'Vibrato', sign: '≈', slider: 'Depth', format: (amount) => `${amount.toFixed(1)} st` },
-  retrigger: { label: 'Retrigger', sign: '≡', slider: 'A beat', format: (amount) => `${amount}x` },
-  'fade-in': { label: 'Volume slide: in', sign: '<', slider: 'Over', format: percent },
-  'fade-out': { label: 'Volume slide: out', sign: '>', slider: 'Over', format: percent },
-  cut: { label: 'Note cut', sign: 'x', slider: 'After', format: percent },
-  delay: { label: 'Note delay', sign: '»', slider: 'Beats', format: (amount) => amount.toFixed(2) },
+  retrigger: { label: 'Retrigger', sign: '≡', slider: 'A beat', format: (amount) => `${amount}x`, words: (amount) => `${amount}x a beat` },
+  'fade-in': { label: 'Volume slide: in', sign: '<', slider: 'Over', format: percent, words: (amount) => `over ${percent(amount)} of the note` },
+  'fade-out': { label: 'Volume slide: out', sign: '>', slider: 'Over', format: percent, words: (amount) => `over ${percent(amount)} of the note` },
+  cut: { label: 'Note cut', sign: 'x', slider: 'After', format: percent, words: (amount) => `after ${percent(amount)} of the note` },
+  delay: { label: 'Note delay', sign: '»', slider: 'Beats', format: (amount) => amount.toFixed(2), words: (amount) => `${amount.toFixed(2)} beats late` },
 }
 
 /** Times per beat that sound even. */

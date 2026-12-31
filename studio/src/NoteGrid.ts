@@ -1,8 +1,9 @@
 // The grid that notes are written in: steps from left to right, pitches or drums from top to bottom.
-import { defineControl, mixColor, type CellPainter, type Color, type ControlView } from 'atomic-tui'
+import { defineControl, mixColor, type CellPainter, type Color, type ControlView, type UiNode } from 'atomic-tui'
 import { controlComponent } from 'atomic-tui/react'
 import type { Note } from '../../src/synth/index.ts'
 import { EFFECT_ITEMS } from './noteEffectItems.ts'
+import { createNoteTip } from './noteTip.ts'
 import { SOFT } from './sound.ts'
 
 export interface GridRow {
@@ -43,6 +44,8 @@ export interface NoteGridProps {
   ghost?: { from: number; to: number; notes: readonly Note[] } | undefined
   /** The mouse is over a cell with no button down. */
   onHover?(spot: GridSpot): void
+  /** What to say about a note while the mouse rests on it. */
+  tipOf?(note: Note): readonly string[]
   /** Up is above 0. */
   onScroll?(rows: number): void
   /** Longer or shorter, by keyboard. */
@@ -55,6 +58,8 @@ interface NoteGridState {
   row: number
   /** The row the mouse is on, or null. */
   over: number | null
+  /** The box about the note the mouse rests on. */
+  tip: UiNode | null
 }
 interface NoteGridStyle {
   text: Color
@@ -88,6 +93,50 @@ function spotAt({ props }: View, x: number, y: number, shift: boolean): GridSpot
   const row = rows[Math.max(0, Math.min(rows.length - 1, y))]
   const step = from + Math.floor((x - labelOf(props)) / cell)
   return row ? { step: Math.max(from, Math.min(to - 1, step)), pitch: row.pitch, shift } : null
+}
+
+/** How long the mouse has to rest on a note, in ms. */
+const TIP_DELAY = 300
+
+interface TipWatch {
+  timer?: ReturnType<typeof setTimeout>
+  /** Where the note begins whose box shows, or is about to. After a press: the one that needs none for now. */
+  on: Pick<Note, 'step' | 'pitch'> | null
+}
+const tipWatches = new WeakMap<UiNode, TipWatch>()
+
+const noteIn = ({ notes, isDrums }: NoteGridProps, { step, pitch }: Pick<Note, 'step' | 'pitch'>) =>
+  notes.find((note) => note.pitch === pitch && step >= note.step && step < note.step + (isDrums ? 1 : note.length))
+
+/** Where the note with the box is on the screen, or null when that can't be seen. */
+function tipArea(c: View, on: Pick<Note, 'step' | 'pitch'>) {
+  const { rows, from, to, cell, isDrums } = c.props
+  const note = noteIn(c.props, on)
+  const row = rows.findIndex(({ pitch }) => pitch === on.pitch)
+  if (!note || row < 0) return null
+  const { rect, clip } = c.node
+  const first = Math.max(from, note.step)
+  const last = Math.min(to, note.step + (isDrums ? 1 : note.length))
+  const y = rect.y + row
+  if (first >= last || y < clip.y || y >= clip.y + clip.rows) return null
+  return { x: rect.x + labelOf(c.props) + (first - from) * cell, y, cols: (last - first) * cell, rows: 1 }
+}
+
+/** Shows the box of a note after a moment, instead of the one before. */
+function setTip(c: View, spot: GridSpot | null, isPressed = false) {
+  const watch = tipWatches.get(c.node) ?? { on: null }
+  tipWatches.set(c.node, watch)
+  const note = spot && !c.props.ghost ? noteIn(c.props, spot) : undefined
+  const on = isPressed ? spot : note ? { step: note.step, pitch: note.pitch } : null
+  if (!isPressed && on?.step === watch.on?.step && on?.pitch === watch.on?.pitch) return
+  clearTimeout(watch.timer)
+  watch.on = on
+  if (c.state.tip) c.setState({ tip: null })
+  if (!on || isPressed || !c.props.tipOf) return
+  watch.timer = setTimeout(() => {
+    const there = noteIn(c.props, on)
+    if (there && c.props.tipOf) c.setState({ tip: createNoteTip({ lines: c.props.tipOf(there), anchor: () => tipArea(c, on) }) })
+  }, TIP_DELAY)
 }
 
 /** Marks the row the mouse is on. */
@@ -157,7 +206,7 @@ function paint(c: View, painter: CellPainter) {
 
 const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   name: 'noteGrid',
-  init: () => ({ col: 0, row: 0, over: null }),
+  init: () => ({ col: 0, row: 0, over: null, tip: null }),
   style: ({ colors }) => ({
     text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim, sign: colors.surface, ghost: colors.accent,
     cursor: colors.accent,
@@ -165,6 +214,16 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   measure: ({ props }) => ({ cols: labelOf(props) + (props.to - props.from) * props.cell, rows: props.rows.length }),
   focusable: () => true,
   paint,
+  parts(c) {
+    const { tip } = c.state
+    const on = tipWatches.get(c.node)?.on
+    const note = on && noteIn(c.props, on)
+    if (!tip || !note || c.props.ghost || !c.props.tipOf) return []
+    // It can change while its box shows, such as by undoing.
+    tip.update({ ...tip.props, lines: c.props.tipOf(note) })
+    return [tip]
+  },
+  mounted: (c) => () => setTip(c, null),
 
   onPointer(c, event) {
     // A finger leaves no mark behind, and a drum that is dragged stays on its own row.
@@ -176,6 +235,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
       const outside = event.x < labelOf(c.props) || event.x >= labelOf(c.props) + (c.props.to - c.props.from) * c.props.cell || event.y >= c.props.rows.length
       const spot = spotAt(c, event.x, event.y, event.shift || event.button === 2)
       if (event.button === 1 || outside || !spot) return false
+      setTip(c, spot, true)
       c.setState({ col: spot.step - c.props.from, row: event.y })
       c.props.onPress(spot)
       return true
@@ -189,13 +249,16 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
       const isInside = event.x >= labelOf(c.props) && event.x < labelOf(c.props) + (c.props.to - c.props.from) * c.props.cell && event.y >= 0 && event.y < c.props.rows.length
       const spot = isInside ? spotAt(c, event.x, event.y, event.shift) : null
       if (spot) c.props.onHover?.(spot)
+      setTip(c, spot)
     }
+    if (isGone) setTip(c, null)
     if (event.type === 'up' || event.type === 'cancel') c.props.onRelease(event.type === 'cancel')
     return false
   },
 
   onWheel(c, event) {
     if (event.rows === 0 || !c.props.onScroll) return false
+    setTip(c, null)
     c.props.onScroll(-event.rows)
     return true
   },
