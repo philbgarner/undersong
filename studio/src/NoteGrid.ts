@@ -37,7 +37,12 @@ export interface NoteGridProps {
   onPress(spot: GridSpot): void
   /** The mouse went to another cell with the button down. */
   onDrag(spot: GridSpot): void
-  onRelease(): void
+  /** `cancelled`: something else took the mouse. */
+  onRelease(cancelled: boolean): void
+  /** Notes that aren't there yet, and the steps they take. They follow the mouse, so the arrow keys are left to the host. */
+  ghost?: { from: number; to: number; notes: readonly Note[] } | undefined
+  /** The mouse is over a cell with no button down. */
+  onHover?(spot: GridSpot): void
   /** Up is above 0. */
   onScroll?(rows: number): void
   /** Longer or shorter, by keyboard. */
@@ -66,11 +71,14 @@ interface NoteGridStyle {
   soft: Color
   /** The sign of an effect, on a note. */
   sign: Color
+  ghost: Color
   cursor: Color
 }
 type View = ControlView<NoteGridProps, NoteGridState, NoteGridStyle>
 
 export const GRID_LABEL = 9
+/** How much of its colour is behind the steps a ghost takes. */
+const GHOST_AREA = 0.15
 
 const labelOf = ({ labelCols = GRID_LABEL }: NoteGridProps) => labelCols
 
@@ -122,7 +130,26 @@ function paint(c: View, painter: CellPainter) {
       if (note.effect && note.step >= from) painter.put(names + (first - from) * cell, y, EFFECT_ITEMS[note.effect.kind].sign, { fg: style.sign, bg: fg })
     }
   })
-  if (c.focused) {
+  const { ghost } = c.props
+  if (ghost) {
+    const first = Math.max(from, ghost.from)
+    const last = Math.min(to, ghost.to)
+    if (first < last) {
+      rows.forEach(({ pitch }, y) => {
+        // What is there shows through, to place it by.
+        for (let x = names + (first - from) * cell; x < names + (last - from) * cell; x++) {
+          const there = painter.get(x, y)
+          if (there) painter.put(x, y, there.glyph, { fg: there.fg, bg: mixColor(there.bg, style.ghost, GHOST_AREA) })
+        }
+        for (const note of ghost.notes) {
+          const start = Math.max(from, note.step)
+          const end = Math.min(to, note.step + (isDrums ? 1 : note.length))
+          if (note.pitch !== pitch || start >= end) continue
+          painter.fill(names + (start - from) * cell, y, (end - start) * cell - (cell > 1 ? 1 : 0), 1, '▒', { fg: style.ghost, bg: mixColor(painter.get(names + (start - from) * cell, y)?.bg ?? style.ghost, style.ghost, 0.3) })
+        }
+      })
+    }
+  } else if (c.focused) {
     const x = names + Math.min(c.state.col, to - from - 1) * cell
     painter.put(x, Math.min(c.state.row, rows.length - 1), '+', { fg: style.cursor })
   }
@@ -132,7 +159,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   name: 'noteGrid',
   init: () => ({ col: 0, row: 0, over: null }),
   style: ({ colors }) => ({
-    text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim, sign: colors.surface,
+    text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim, sign: colors.surface, ghost: colors.accent,
     cursor: colors.accent,
   }),
   measure: ({ props }) => ({ cols: labelOf(props) + (props.to - props.from) * props.cell, rows: props.rows.length }),
@@ -158,7 +185,12 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
       if (spot) c.props.onDrag(spot)
       return true
     }
-    if (event.type === 'up' || event.type === 'cancel') c.props.onRelease()
+    if (event.type === 'move') {
+      const isInside = event.x >= labelOf(c.props) && event.x < labelOf(c.props) + (c.props.to - c.props.from) * c.props.cell && event.y >= 0 && event.y < c.props.rows.length
+      const spot = isInside ? spotAt(c, event.x, event.y, event.shift) : null
+      if (spot) c.props.onHover?.(spot)
+    }
+    if (event.type === 'up' || event.type === 'cancel') c.props.onRelease(event.type === 'cancel')
     return false
   },
 
@@ -169,7 +201,8 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   },
 
   onKey(c, event) {
-    const { from, to, rows } = c.props
+    const { from, to, rows, ghost } = c.props
+    if (ghost) return false
     const { col, row } = c.state
     const sideways = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
     const upright = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
@@ -183,7 +216,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
       else c.setState({ row: row + upright })
     } else if (event.key === 'Enter' || event.key === ' ') {
       c.props.onPress(spot)
-      c.props.onRelease()
+      c.props.onRelease(false)
     } else return false
     return true
   },

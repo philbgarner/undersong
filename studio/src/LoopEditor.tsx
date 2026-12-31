@@ -5,8 +5,8 @@ import {
   Button, Checkbox, Column, Dropdown, Label, RadioGroup, Row, Slider, Spacer, TextField, useGrid, useShortcut,
 } from 'atomic-tui/react'
 import {
-  changeInstrument, isInScale, noteAt, NOTE_EFFECT_KINDS, NOTE_EFFECTS, NOTE_NAMES, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, PRESETS, putNote, removeNote, setBars,
-  setKey, setNoteEffect, setStepsPerBeat, STEPS_PER_BEAT, withPreset, type Instrument, type Note, type NoteEffectKind, type Pattern, type ScaleId, type Tone,
+  changeInstrument, copyNotes, isInScale, noteAt, NOTE_EFFECT_KINDS, NOTE_EFFECTS, NOTE_NAMES, pasteNotes, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, placeClip, PRESETS, putNote, removeNote, setBars,
+  setKey, setNoteEffect, setStepsPerBeat, STEPS_PER_BEAT, stepsBetween, withPreset, type Clip, type ClipPlace, type Instrument, type Note, type NoteEffectKind, type Pattern, type ScaleId, type Tone,
 } from '../../src/synth/index.ts'
 import { Panel } from './frames.ts'
 import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
@@ -55,10 +55,10 @@ const ENVELOPE_ROWS = 5
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 
 /** The rows from low to high. A note outside the scale has its row too, or it would be heard but not seen. */
-function rowsOf(pattern: Pattern, all: boolean): GridRow[] {
+function rowsOf(pattern: Pattern, all: boolean, more: readonly Note[] = []): GridRow[] {
   // The first drum is at the bottom, as the lowest.
   if (pattern.drums) return pattern.drums.map(({ name }, pitch) => ({ pitch, label: name, isRoot: false }))
-  const used = new Set(pattern.notes.map(({ pitch }) => pitch))
+  const used = new Set([...pattern.notes, ...more].map(({ pitch }) => pitch))
   return Array.from({ length: PITCH_MAX + 1 }, (_, pitch) => pitch)
     .filter((pitch) => all || isInScale(pattern, pitch) || used.has(pitch))
     .map((pitch) => ({ pitch, label: pitchName(pitch), isRoot: pitch % OCTAVE === pattern.root }))
@@ -84,6 +84,9 @@ interface Drag {
   isClick: boolean
   group: string
 }
+
+/** What was copied last. It outlives the editor, so that it can go into another loop. */
+let clipboard: Clip | null = null
 
 export interface LoopEditorProps {
   bench: Bench
@@ -127,6 +130,12 @@ export function LoopEditor(props: LoopEditorProps) {
   const [amounts, setAmounts] = useState<Partial<Record<NoteEffectKind, number>>>({})
   /** The note that got it last, which follows the slider. */
   const [given, setGiven] = useState<Pick<Note, 'step' | 'pitch'> | null>(null)
+  const [clip, setClip] = useState(clipboard)
+  /** Where the copied notes are held over the grid, until they are placed. */
+  const [ghostAt, setGhostAt] = useState<ClipPlace | null>(null)
+  const isGhostHeld = useRef(false)
+  /** Where the next paste begins, so that several in a row follow each other. */
+  const nextPaste = useRef<number | null>(null)
   const drag = useRef<Drag | null>(null)
   const drags = useRef(0)
   useShortcut('Ctrl+Z', undo, { enabled: canUndo })
@@ -149,7 +158,11 @@ export function LoopEditor(props: LoopEditorProps) {
   const to = Math.min(total, from + perPage)
   const cell = clamp(Math.floor(room / perPage), 1, CELL_MAX)
 
-  const rows = useMemo(() => rowsOf(pattern, all), [pattern, all])
+  const canPaste = clip !== null && clip.isDrums === isDrums
+  const ghost = useMemo(() => (clip && canPaste && ghostAt ? placeClip(pattern, clip, ghostAt, bench) : null), [pattern, clip, canPaste, ghostAt, bench])
+  const isPasting = ghost !== null
+  // Notes from another key can be on rows that aren't there yet.
+  const rows = useMemo(() => rowsOf(pattern, all, isPasting && clip ? clip.notes : []), [pattern, all, isPasting, clip])
   const wide = cols >= WIDE_COLS
   const compact = cols < 100 || screenRows < 30
   const height = Math.min(rows.length, Math.max(ROWS_MAX, drums?.length ?? 0), Math.max(isDrums ? rows.length : 8, screenRows - (compact ? 22 : wide ? 22 : 27) - (mode === 'chords' ? 5 : 0)))
@@ -197,7 +210,76 @@ export function LoopEditor(props: LoopEditorProps) {
     else hear(notes[0]?.pitch ?? shown[Math.floor(shown.length / 2)]?.pitch ?? low, stepsPerBeat)
   }
 
-  const press = ({ step: at, pitch, shift }: GridSpot) => {
+  const { range, caret } = props.transport
+  const marked = range && { from: Math.round(range.from * stepsPerBeat), to: Math.min(total, Math.round(range.to * stepsPerBeat)) }
+  const canCopy = marked !== null && notes.some((note) => note.step >= marked.from && note.step < marked.to)
+  const copy = () => {
+    if (!marked || !canCopy) return
+    clipboard = copyNotes(pattern, marked.from, marked.to)
+    setClip(clipboard)
+    nextPaste.current = marked.to
+  }
+  const moveGhost = (next: ClipPlace) => {
+    if (!clip || !ghost) return
+    const there = placeClip(pattern, clip, next, bench)
+    // Not so far that some of it would be lost.
+    if (there.notes.length < ghost.notes.length) return
+    if (there.from === ghost.from && next.up === ghostAt?.up) return
+    setGhostAt({ ...next, step: there.from })
+    if (next.up === ghostAt?.up || !pattern.instrument) return
+    const first = Math.min(...there.notes.map((note) => note.step))
+    const begin = there.notes.filter((note) => note.step === first)
+    onTry(pattern.instrument, [...new Set(begin.map((note) => note.pitch))], secondsOf(Math.min(stepsPerBeat, ...begin.map((note) => note.length))))
+  }
+  const paste = () => {
+    if (!clip || !canPaste) return
+    const place = { step: nextPaste.current ?? Math.floor(caret * stepsPerBeat + 1e-6), up: 0, exact: all }
+    const there = placeClip(pattern, clip, place, bench)
+    drag.current = null
+    setGhostAt({ ...place, step: there.from })
+    setPage(Math.floor(there.from / perPage))
+    const lowestNote = Math.min(...clip.notes.map(({ pitch }) => pitch))
+    if (!isDrums && !shown.some(({ pitch }) => pitch === lowestNote)) setLow(lowestNote)
+  }
+  const placeGhost = () => {
+    if (!clip || !ghost || !ghostAt) return
+    change(pasteNotes(pattern, clip, ghostAt, bench))
+    nextPaste.current = ghost.to >= total ? 0 : ghost.to
+    setGhostAt(null)
+  }
+  /** Its first step and its lowest note go where the mouse is. */
+  const holdGhostAt = ({ step: at, pitch }: GridSpot) => {
+    if (!clip || !ghostAt) return
+    const { exact } = ghostAt
+    const up = isDrums ? 0 : stepsBetween(pattern, Math.min(...clip.notes.map((note) => note.pitch)), pitch, exact)
+    moveGhost({ ...ghostAt, step: at, up })
+  }
+  const nudgeGhost = (sideways: number, up: number) => {
+    if (!ghost || !ghostAt) return
+    const next = clamp(ghost.from + sideways, 0, total - (ghost.to - ghost.from))
+    moveGhost({ ...ghostAt, step: next, up: ghostAt.up + (isDrums ? 0 : up) })
+    if (sideways) setPage(Math.floor(next / perPage))
+  }
+  useShortcut('Ctrl+C', copy, { enabled: canCopy && !isPasting })
+  useShortcut('Ctrl+V', paste, { enabled: canPaste && !isPasting })
+  useShortcut('Escape', () => setGhostAt(null), { enabled: isPasting })
+  useShortcut('Enter', placeGhost, { enabled: isPasting })
+  useShortcut('ArrowLeft', () => nudgeGhost(-1, 0), { enabled: isPasting })
+  useShortcut('ArrowRight', () => nudgeGhost(1, 0), { enabled: isPasting })
+  useShortcut('ArrowUp', () => nudgeGhost(0, 1), { enabled: isPasting })
+  useShortcut('ArrowDown', () => nudgeGhost(0, -1), { enabled: isPasting })
+  const ghostPlace = ghost && ghostAt && [
+    `Bar ${Math.floor(ghost.from / perBar) + 1}, beat ${Math.floor((ghost.from % perBar) / stepsPerBeat) + 1}${ghost.from % stepsPerBeat ? ` + ${ghost.from % stepsPerBeat}/${stepsPerBeat}` : ''}`,
+    ...(isDrums ? [] : [ghostAt.up === 0 ? 'same pitch' : `${Math.abs(ghostAt.up)} ${ghostAt.up > 0 ? 'higher' : 'lower'}`]),
+  ].join(', ')
+
+  const press = (spot: GridSpot) => {
+    if (isPasting) {
+      isGhostHeld.current = true
+      holdGhostAt(spot)
+      return
+    }
+    const { step: at, pitch, shift } = spot
     if (isDrums) setDrum(pitch)
     if (effect) {
       giveEffect(effect, at, pitch)
@@ -228,7 +310,12 @@ export function LoopEditor(props: LoopEditorProps) {
   }
 
   /** Sideways a note gets longer or shorter, up and down it goes to another pitch. */
-  const move = ({ step: at, pitch }: GridSpot) => {
+  const move = (spot: GridSpot) => {
+    if (isPasting) {
+      holdGhostAt(spot)
+      return
+    }
+    const { step: at, pitch } = spot
     const now = drag.current
     if (!now) return
     const { base, note, kind, group } = now
@@ -245,7 +332,12 @@ export function LoopEditor(props: LoopEditorProps) {
     if (kind === 'paint' && !base.notes.some((one) => one.step === at && one.pitch === note.pitch)) hear(note.pitch, 1)
   }
 
-  const release = () => {
+  const release = (cancelled: boolean) => {
+    if (isGhostHeld.current) {
+      isGhostHeld.current = false
+      if (!cancelled) placeGhost()
+      return
+    }
     const now = drag.current
     drag.current = null
     if (now?.isClick) change(now.base)
@@ -348,11 +440,12 @@ export function LoopEditor(props: LoopEditorProps) {
       )}
       <Timeline
         title={isDrums ? 'Hits' : 'Notes'} left={GRID_LABEL} from={from} to={to} cell={cell} beatsPerBar={beatsPerBar} stepsPerBeat={stepsPerBeat} total={total}
-        playing={playing} {...props.transport} onShow={(at) => setPage(Math.floor(at / perPage))} isHeld={() => drag.current !== null}
+        playing={playing} {...props.transport} onShow={(at) => setPage(Math.floor(at / perPage))} isHeld={() => drag.current !== null || isPasting}
       >
         <NoteGrid
           rows={shown} notes={notes} from={from} to={to} cell={cell} stepsPerBeat={stepsPerBeat} stepsPerBar={perBar} isDrums={isDrums}
           onPress={press} onDrag={move} onRelease={release} onScroll={scroll} onStretch={stretch}
+          ghost={ghost ?? undefined} onHover={holdGhostAt}
         />
       </Timeline>
       <Below>
@@ -380,10 +473,15 @@ export function LoopEditor(props: LoopEditorProps) {
           )}
         </Row>
         <Label>
-          {effect ? `Click a ${isDrums ? 'hit' : 'note'} to give it this effect, again to take it away.${compact ? '' : ` None: back to ${isDrums ? 'hits' : 'notes'}.`}`
+          {ghostPlace ? `${ghostPlace}. ${compact ? 'Click or Enter: place.' : 'Click to place it. Or move it with the arrow keys, and Enter. Esc: cancel.'}`
+            : effect ? `Click a ${isDrums ? 'hit' : 'note'} to give it this effect, again to take it away.${compact ? '' : ` None: back to ${isDrums ? 'hits' : 'notes'}.`}`
             : isDrums ? 'Click to add or remove a hit. Shift+click makes it soft.' : `Click: add or remove. Drag: longer, higher, lower.${compact ? '' : ' Shift+click makes a note soft.'}`}
         </Label>
-        <Label>{TIMELINE_HINT}</Label>
+        <Row gap={1}>
+          <Button disabled={!isPasting && !canCopy} onClick={isPasting ? () => setGhostAt(null) : copy}>{isPasting ? ' Cancel ' : ' Copy '}</Button>
+          <Button disabled={!canPaste} onClick={isPasting ? placeGhost : paste}>{isPasting ? ' Place ' : ' Paste '}</Button>
+          <Label>{canCopy && !isPasting ? 'Copy takes the marked part.' : !compact ? TIMELINE_HINT : isPasting ? 'Arrow keys move it. Esc: cancel.' : 'Top edge: click to play, drag to mark.'}</Label>
+        </Row>
       </Below>
       <Panel title="Sound">
         <Row gap={1}>

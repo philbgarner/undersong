@@ -80,6 +80,7 @@ const file = await encodeLoop(sound)                                        // a
 ```
 
 - `setChord` and `fillChords` write chords in the key of the pattern as ordinary notes. Each one is turned so that its voices move little.
+- `copyNotes` takes the notes and chords between two steps. `placeClip` says where they would go, and `pasteNotes` puts them there, also into another loop.
 - `setNoteEffect` gives one note what trackers have: a slide, arpeggio, vibrato, retrigger, volume slide, note cut or note delay.
   `NOTE_EFFECTS` has the limits of each.
 - `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.

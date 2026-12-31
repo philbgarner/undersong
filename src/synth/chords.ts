@@ -91,21 +91,21 @@ function notesOf(pattern: Pattern, { style }: Chords, { step, length }: PlacedCh
   return Array.from({ length: Math.ceil(length / apart) }, (_, i) => note(i * apart, Math.min(apart, length - i * apart), order[i % order.length] as number))
 }
 
-const within = (note: Note, { step, length }: { step: number; length: number }) => note.step >= step && note.step < step + length
-const overlap = (a: { step: number; length: number }, b: { step: number; length: number }) => a.step < b.step + b.length && b.step < a.step + a.length
+export const isInChord = (note: Note, { step, length }: { step: number; length: number }) => note.step >= step && note.step < step + length
+export const chordsOverlap = (a: { step: number; length: number }, b: { step: number; length: number }) => a.step < b.step + b.length && b.step < a.step + a.length
 
 /** The pitches a placed chord has now, from low to high. */
 const pitchesNow = (pattern: Pattern, chord: PlacedChord) =>
-  [...new Set(pattern.notes.filter((note) => note.chord && within(note, chord)).map(({ pitch }) => pitch))].sort((a, b) => a - b)
+  [...new Set(pattern.notes.filter((note) => note.chord && isInChord(note, chord)).map(({ pitch }) => pitch))].sort((a, b) => a - b)
 
 /** Writes the notes of one placed chord, instead of those it had. */
 function write(pattern: Pattern, chords: Chords, chord: PlacedChord): Pattern {
   const before = chords.placed.filter(({ step }) => step < chord.step).at(-1)
   const last = before && pitchesNow(pattern, before)
-  const others = pattern.notes.filter((note) => !(note.chord && within(note, chord)))
+  const others = pattern.notes.filter((note) => !(note.chord && isInChord(note, chord)))
   const made = notesOf(pattern, chords, chord, chordPitches(pattern, chord, chords.center, last?.length ? last : undefined))
     // A note by hand on the same pitch comes first.
-    .filter((note) => !others.some((other) => other.pitch === note.pitch && overlap(other, note)))
+    .filter((note) => !others.some((other) => other.pitch === note.pitch && chordsOverlap(other, note)))
   return { ...pattern, chords, notes: [...others, ...made].sort((a, b) => a.step - b.step || a.pitch - b.pitch) }
 }
 
@@ -136,8 +136,8 @@ export const startChords = (low: number): Chords => ({ style: 'held', center: lo
 
 /** Puts a chord somewhere, or null for none. Whatever chord was there goes, with its notes. */
 export function setChord(pattern: Pattern, chords: Chords, place: { step: number; length: number }, chord: Chord | null): Pattern {
-  const gone = chords.placed.filter((old) => overlap(old, place))
-  const notes = pattern.notes.filter((note) => !(note.chord && gone.some((old) => within(note, old))))
+  const gone = chords.placed.filter((old) => chordsOverlap(old, place))
+  const notes = pattern.notes.filter((note) => !(note.chord && gone.some((old) => isInChord(note, old))))
   const added: PlacedChord | null = chord && { degree: chord.degree, kind: chord.kind, step: place.step, length: place.length }
   const placed = [...chords.placed.filter((old) => !gone.includes(old)), ...(added ? [added] : [])].sort((a, b) => a.step - b.step)
   const next = { ...pattern, chords: { ...chords, placed }, notes }

@@ -5,6 +5,7 @@ export { NOTE_EFFECT_KINDS, NOTE_EFFECTS, type NoteEffectInfo } from './noteEffe
 export {
   chordAt, CHORD_KINDS, CHORD_STYLES, chordName, chordPitches, fillChords, progressionsFor, setChord, startChords, writeChords, type Progression,
 } from './chords.ts'
+export { copyNotes, pasteNotes, placeClip, stepsBetween, type Clip, type ClipPlace } from './clip.ts'
 export {
   COMPOSITION_BARS_MAX, createComposition, isHeard, mixComposition, removeTrack, setCompositionBars, setHeard, setTrackVolume, usedAssets,
   validateComposition, type Composition, type Ingredient, type Track,
