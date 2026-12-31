@@ -8,7 +8,7 @@ import {
   changeInstrument, isInScale, noteAt, NOTE_NAMES, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, PRESETS, putNote, removeNote, setBars,
   setKey, setStepsPerBeat, STEPS_PER_BEAT, withPreset, type Instrument, type Note, type Pattern, type ScaleId, type Tone,
 } from '../../src/synth/index.ts'
-import type { Bench, BenchStem } from './bench.ts'
+import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
 import { ChordBar } from './ChordBar.tsx'
 import { EnvelopeShape } from './EnvelopeShape.ts'
 import { InstrumentDialog } from './InstrumentDialog.tsx'
@@ -146,7 +146,7 @@ export function LoopEditor(props: LoopEditorProps) {
   const { drums, stepsPerBeat, notes, bars } = pattern
   const isDrums = drums !== undefined
   const instrument = drums?.[drum]?.instrument ?? pattern.instrument
-  const soundName = drums?.[drum]?.name ?? stem.name
+  const soundName = drums?.[drum]?.name ?? stemLabel(stem)
 
   // As many whole bars as fit, or beats where not even one bar does.
   const room = cols - GRID_LABEL - 4
@@ -290,7 +290,7 @@ export function LoopEditor(props: LoopEditorProps) {
       <Panel title="Loop">
         <Row gap={compact ? 1 : 2}>
           <Button shortcut="p" onClick={props.onPlay}>{playing ? ' ■ Stop (P) ' : ' ► Play (P) '}</Button>
-          <TextField width={compact ? 14 : 24} maxLength={60} value={stem.name} onChange={props.onRename} />
+          <TextField width={compact ? 14 : 24} maxLength={60} placeholder={stemSource(stem)} value={stem.name} onChange={props.onRename} />
           <Checkbox value={props.withOthers} onChange={props.onWithOthers}>{compact ? 'with others' : 'with the other stems'}</Checkbox>
           <Spacer />
           <Button onClick={props.onDone}> Done </Button>

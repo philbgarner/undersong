@@ -1,7 +1,7 @@
 import type { ListItem } from 'atomic-tui'
 import { Dialog, Dropdown, Label, Row, Slider, Text } from 'atomic-tui/react'
 import { ECHO_REPEAT_MAX, REVERB_SECONDS } from '../../src/index.ts'
-import type { Bench, BenchStem } from './bench.ts'
+import { stemLabel, type Bench, type BenchStem } from './bench.ts'
 
 const BEATS: readonly { beats: number; label: string }[] = [
   { beats: 0.25, label: '1/4 beat' },
@@ -31,7 +31,7 @@ export function EffectsDialog({ bench, stem, onStem, onBench, onClose }: Effects
   const items: ListItem[] = known.map(({ beats, label }) => ({ id: `${beats}`, label }))
   return (
     <Dialog open={stem !== undefined} title="Effects" dim={false} width={56} maxWidth={56} buttons={CLOSE} onSelect={onClose} onClose={onClose}>
-      <Text>{`Only for ${stem?.name ?? 'this stem'}:`}</Text>
+      <Text>{`Only for ${stem ? stemLabel(stem) : 'this stem'}:`}</Text>
       <Row gap={1}>
         <Label width={16}>Echo</Label>
         <Slider width={34} min={0} max={1} step={0.05} value={stem?.echo ?? 0} format={percent} onChange={(next) => onStem({ echo: next })} />

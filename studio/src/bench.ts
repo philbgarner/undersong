@@ -1,6 +1,6 @@
 // The bench is simpler than a cue: every stem plays always, never, or while the player is in one area. An area either
 // adds its stems to the others, or its stems take the place of what played.
-import { patternSeconds, type Pattern } from '../../src/synth/index.ts'
+import { patternSeconds, PRESETS, type Pattern } from '../../src/synth/index.ts'
 import {
   addRule, addSection, addState, addStem, createCue, DEFAULT_ECHO, DEFAULT_REVERB, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
   type Echo, type Project, type Quantize, type Reverb, type Stem,
@@ -16,7 +16,10 @@ export const areaList = (count: number): Area[] => Array.from({ length: count },
 export interface BenchStem {
   /** Also the id of its audio. */
   id: string
+  /** What the user calls it. Can be empty: stemLabel has something to show. */
   name: string
+  /** The name of the file it came from. A loop that was made here has none. */
+  file?: string
   /** Of its audio, in seconds. */
   duration: number
   volume: number
@@ -27,6 +30,17 @@ export interface BenchStem {
   /** The notes of a loop that was made here. */
   pattern?: Pattern
 }
+
+/** What a stem plays: the instrument of a loop that was made here, or the name of its file. */
+export function stemSource({ name, file, pattern }: Pick<BenchStem, 'name' | 'file' | 'pattern'>): string {
+  if (!pattern) return file ?? name
+  const { instrument, preset } = pattern
+  if (instrument?.wave === 'own' && instrument.tone) return `Own: ${instrument.tone.name}`
+  return PRESETS.find(({ id }) => id === preset)?.name ?? 'Own sound'
+}
+
+/** What to call a stem, also when its name was left empty. */
+export const stemLabel = (stem: Pick<BenchStem, 'name' | 'file' | 'pattern'>) => stem.name.trim() || stemSource(stem)
 
 export type Mode = 'layers' | 'loops'
 
@@ -139,8 +153,10 @@ function layersCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Ben
 /** The bench as it is saved. `endings` has what comes after the name of a loop that was made here, such as ".ogg", by its id. */
 export function benchProject(bench: Bench, endings: ReadonlyMap<string, string> = new Map()): Project {
   const files: string[] = []
-  const assets = bench.stems.map(({ id, name, pattern }) => {
-    const file = uniqueFileName(name + (endings.get(id) ?? ''), files)
+  const assets = bench.stems.map((stem) => {
+    const { id, pattern } = stem
+    // A file keeps its own name, whatever the stem is called.
+    const file = uniqueFileName(pattern ? stemLabel(stem) + (endings.get(id) ?? '') : stemSource(stem), files)
     files.push(file)
     return { id, file, ...(pattern ? { pattern } : {}) }
   })
@@ -160,8 +176,8 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
     return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? 'never')
   }
   const stems = cue.stems.map(({ id, name, volume, section, echo = 0, reverb = 0 }): BenchStem => {
-    const pattern = project.assets.find((asset) => asset.id === id)?.pattern
-    return { id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section), echo, reverb, ...(pattern ? { pattern } : {}) }
+    const { pattern, file } = project.assets.find((asset) => asset.id === id) ?? {}
+    return { id, name, volume, duration: durations.get(id) ?? 0, plays: placeOf(id, section), echo, reverb, ...(pattern ? { pattern } : { file }) }
   })
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
   const bench: Bench = {

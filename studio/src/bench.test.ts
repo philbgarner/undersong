@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { addRule, parseProject, serializeProject, validateCue } from '../../src/index.ts'
 import { createPattern } from '../../src/synth/index.ts'
-import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, withDurations, type Bench, type Plays } from './bench.ts'
+import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemLabel, stemSource, withDurations, type Bench, type Plays } from './bench.ts'
 
 it('makes a cue that can be played', () => {
   expect(validateCue(benchCue(EMPTY_BENCH))).toEqual([])
@@ -17,7 +17,7 @@ it('makes a cue that can be played', () => {
 
 it('comes back from a saved project as it was', () => {
   const stems = (['always', '1', 'never', '3', '1'] as Plays[]).map((plays, i) => ({
-    id: `s${i}`, name: 'same.ogg', duration: 8 * (i + 1), volume: 0.5, plays, echo: i / 10, reverb: i === 2 ? 1 : 0,
+    id: `s${i}`, name: 'same', file: `${i}.ogg`, duration: 8 * (i + 1), volume: 0.5, plays, echo: i / 10, reverb: i === 2 ? 1 : 0,
   }))
   const durations = new Map(stems.map(({ id, duration }) => [id, duration]))
   const layers: Bench = { ...EMPTY_BENCH, name: 'Crypt', credits: 'By me\n', bpm: 90, beatsPerBar: 3, bars: 7, quantize: 'loop', fade: 1.25, stems }
@@ -68,4 +68,16 @@ it('plays the loop that is edited, with those heard along with it or alone', () 
   expect(places('layers', true)).toEqual(['always', 'always', '1', '2'])
   expect(places('layers', false)).toEqual(['never', 'always', 'never', 'never'])
   expect(places('loops', true)).toEqual(['never', 'always', 'always', 'never'])
+})
+
+it('lets a stem have any name, and still knows its instrument or file', () => {
+  const base = { duration: 8, volume: 1, plays: 'always' as const, echo: 0, reverb: 0 }
+  const loop = { ...base, id: 'a', name: 'Spooky', pattern: createPattern() }
+  const file = { ...base, id: 'b', name: 'Low part', file: 'bass 01.ogg' }
+  expect([loop, file].map(stemSource)).toEqual(['Drum kit', 'bass 01.ogg'])
+  expect([loop, file, { ...loop, name: ' ' }].map(stemLabel)).toEqual(['Spooky', 'Low part', 'Drum kit'])
+  const bench: Bench = { ...EMPTY_BENCH, stems: [loop, file] }
+  const project = parseProject(serializeProject(benchProject(bench, new Map([['a', '.ogg']]))))
+  expect(project.assets.map((asset) => asset.file)).toEqual(['Spooky.ogg', 'bass 01.ogg'])
+  expect(projectBench(project, new Map([['a', 8], ['b', 8]])).stems).toEqual(bench.stems)
 })

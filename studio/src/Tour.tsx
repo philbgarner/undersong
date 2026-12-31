@@ -20,7 +20,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Choose where stems play',
-    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. "+ Area" adds more areas. The slider is its volume. Edit > Effects adds echo and reverb.',
+    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. "+ Area" adds more areas. Click a name to change it. The slider is its volume. Edit > Effects adds echo and reverb.',
   },
   {
     title: 'Play and trigger',

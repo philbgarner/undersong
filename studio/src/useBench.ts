@@ -7,7 +7,7 @@ import {
 import { createPattern, renderNote, type Instrument, type Pattern, type Preset } from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
 import {
-  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, projectBench, withDurations, type Area, type Bench,
+  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, projectBench, stemLabel, withDurations, type Area, type Bench,
   type BenchStem,
 } from './bench.ts'
 import { demoLoops } from './demoLoops.ts'
@@ -85,11 +85,12 @@ function describe({ stems, section }: Changes, { stems: all }: Bench): string {
   const now = engine.context.currentTime
   const when = (at: number) => (at - now > 0.005 ? `in ${(at - now).toFixed(1)} s` : 'now')
   const parts = stems.map(({ stem, to, at }) => {
-    const name = all.find(({ id }) => id === stem)?.name ?? stem
+    const found = all.find(({ id }) => id === stem)
+    const name = found ? stemLabel(found) : stem
     return `${name} to ${Math.round(to * 100)}% ${when(at)}`
   })
   if (section) {
-    const names = all.filter(({ plays }) => section.to === (plays === 'always' ? plays : `area-${plays}`)).map(({ name }) => name)
+    const names = all.filter(({ plays }) => section.to === (plays === 'always' ? plays : `area-${plays}`)).map(stemLabel)
     parts.push(names.length > 0 ? `${names.join(' + ')} ${when(section.at)}` : `silence ${when(section.at)}`)
   }
   return parts.join(', ') || 'nothing changes'
@@ -167,7 +168,7 @@ export function useBench() {
     setBench((old) => {
       const stems = [
         ...old.stems,
-        ...good.map(({ id, name, duration }, i) => ({ id, name, duration, volume: 1, plays: defaultPlays(old.stems.length + i), echo: 0, reverb: 0 })),
+        ...good.map(({ id, name, duration }, i) => ({ id, name, file: name, duration, volume: 1, plays: defaultPlays(old.stems.length + i), echo: 0, reverb: 0 })),
       ]
       return {
         ...old,
@@ -255,7 +256,7 @@ export function useBench() {
       const file = sources.get(id)
       if (!file) throw new Error('It has no sound yet')
       const stem = bench.stems.find((one) => one.id === id)
-      const name = uniqueFileName(`${stem?.name.trim() || 'loop'}${loops.endings.get(id) ?? ''}`, [])
+      const name = uniqueFileName(`${stem ? stemLabel(stem) : 'loop'}${loops.endings.get(id) ?? ''}`, [])
       download(name, file)
       log.add(`saved the loop as ${name}, in your downloads`)
     } catch (error) {
@@ -339,7 +340,7 @@ export function useBench() {
       if (stem?.pattern) await loops.writeFiles([stem.id])
       const blob = typeof from === 'string' ? sources.get(from) : from
       if (!blob) throw new Error('its audio is missing')
-      return sourceOf(stem?.name ?? (from as File).name, await engine.context.decodeAudioData(await blob.arrayBuffer()))
+      return sourceOf(stem ? stemLabel(stem) : (from as File).name, await engine.context.decodeAudioData(await blob.arrayBuffer()))
     },
 
     changePattern(id: string, pattern: Pattern) {

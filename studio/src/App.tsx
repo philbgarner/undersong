@@ -7,7 +7,7 @@ import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
 import { PRESETS } from '../../src/synth/index.ts'
 import { EffectsDialog } from './EffectsDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
-import { areaList, areasFor, MODE_FADE, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, stemLabel, stemSource, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
@@ -148,6 +148,9 @@ interface StemRowProps {
   onSave(): void
 }
 
+/** From here on there is room for a stem and its instrument in one row. */
+const ONE_ROW_COLS = 118
+
 /** One row, or two where there is no room for that. */
 function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemove, onEdit, onEffects, onSave }: StemRowProps) {
   const [menu, setMenu] = useState(false)
@@ -159,6 +162,15 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemo
     ],
     [stem.pattern, stem.echo, stem.reverb, loading],
   )
+  const { colors } = useTheme()
+  const dim = useMemo(() => ({ text: colors.textDim }), [colors])
+  const source = stemSource(stem)
+  const name = (width: number) => (
+    <TextField width={width} maxLength={60} placeholder={source} value={stem.name} onChange={(next) => onChange({ name: next })} />
+  )
+  // A file that still goes by its own name needn't be named twice.
+  const plain = !stem.pattern && source === stem.name
+  const instrument = (width: number) => <Label width={width} style={dim}>{plain ? '' : source}</Label>
   const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, save: onSave }
   const plays = <Dropdown width={13} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
   const volume = (
@@ -176,7 +188,8 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemo
   if (roomy) {
     return (
       <Row gap={1}>
-        <Label width={20}>{stem.name}</Label>
+        {name(20)}
+        {instrument(14)}
         {plays}
         {volume}
         {meter}
@@ -188,8 +201,9 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemo
   }
   return (
     <Column>
-      <Row gap={2}>
-        <Label width={24}>{stem.name}</Label>
+      <Row gap={1}>
+        {name(20)}
+        {instrument(10)}
         {plays}
         {edit}
         {remove}
@@ -339,7 +353,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           places={places}
           live={live.stems[stem.id]}
           playing={live.playing}
-          roomy={roomy}
+          roomy={roomy && cols >= ONE_ROW_COLS}
           onChange={(part) => bench.changeStem(stem.id, part)}
           loading={loading}
           onRemove={() => bench.removeStem(stem.id)}
@@ -441,7 +455,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onSave={() => bench.saveLoop(edited.id)}
       onDone={() => bench.edit(null)}
       onTry={bench.tryNotes}
-      sounds={stems.filter(({ id }) => id !== edited.id)} onLoad={bench.loadSource} startWithTone={withTone}
+      sounds={stems.filter(({ id }) => id !== edited.id).map((stem) => ({ id: stem.id, name: stemLabel(stem) }))} onLoad={bench.loadSource} startWithTone={withTone}
     />
   )
 
