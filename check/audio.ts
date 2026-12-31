@@ -5,12 +5,22 @@ import { createPattern, encodeLoop, mixArrangement, OPUS_RATE, PRESETS, putNote,
 
 interface Result {
   name: string
-  ok: boolean
+  /** Null: this browser can't do what the check needs. */
+  ok: boolean | null
   detail: string
 }
 type Moment = [time: number, run: (engine: Engine) => unknown]
 
 const RATE = 44100
+/** Firefox plays loops of whole samples only, so at some tempos they slowly drift. It also plays what fills up the last packet of an ogg file. */
+const isFirefox = navigator.userAgent.includes('Firefox')
+
+class Skipped extends Error {}
+// Without it, nothing can happen in the middle of a sound that is worked out at once. What is played live is checked everywhere.
+if (!('suspend' in OfflineAudioContext.prototype)) {
+  Object.assign(OfflineAudioContext.prototype, { suspend() { throw new Skipped('this browser can\'t stop halfway') } })
+}
+
 /** The engine's delay before the first sound. */
 const START = 0.1
 
@@ -47,6 +57,29 @@ async function render(cue: Cue, audio: Record<string, AudioBuffer>, seconds: num
   }
   return (await context.startRendering()).getChannelData(0)
 }
+
+/** Plays in real time, as in a game. Returns what was heard by the time of the context. */
+async function listen(play: (engine: Engine, context: AudioContext) => Promise<void>): Promise<(time: number) => number> {
+  const context = new AudioContext({ sampleRate: RATE })
+  await context.resume()
+  const code = 'registerProcessor("ear", class extends AudioWorkletProcessor { process([input]) { if (input[0]) this.port.postMessage([currentFrame, input[0].slice()]); return true } })'
+  await context.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })))
+  const ear = new AudioWorkletNode(context, 'ear')
+  const sound = new Float32Array(20 * RATE)
+  ear.port.onmessage = ({ data: [frame, part] }: MessageEvent<[number, Float32Array]>) => {
+    if (frame + part.length <= sound.length) sound.set(part, frame)
+  }
+  // It gives nothing back, so nobody has to hear the check.
+  ear.connect(context.destination)
+  const engine = createEngine({ context, destination: ear, volume: 1 })
+  // On a busy computer the sound takes a moment to start.
+  while (context.currentTime === 0) await pause(0.02)
+  await play(engine, context)
+  engine.dispose()
+  await context.close()
+  return (time) => value(sound, time)
+}
+const pause = (seconds: number) => new Promise((done) => setTimeout(done, seconds * 1000))
 
 /** A cue with these stems, all of them heard. */
 function together(names: string[], grid: Partial<Cue> = {}): Cue {
@@ -108,6 +141,9 @@ function twoSections(quantize: 'bar' | 'loop'): Cue {
   return addRule(cue, { on: 'enter', off: 'leave', state: 'in', quantize, fade: 0.02 })
 }
 
+/** Whether an ogg file is as long as it should be. */
+const isLength = (got: number, wanted: number, rate: number) => got >= wanted - 1 && got <= wanted + (isFirefox ? 0.02 * rate : 1)
+
 /** Four bars at 133 BPM, which is no whole number of Opus packets, of tones that fit the loop: any seam is a fault. */
 async function oggTrial(rate: number) {
   const frames = Math.round((960 / 133) * OPUS_RATE)
@@ -129,7 +165,7 @@ async function oggTrial(rate: number) {
     return worst
   }
   const [start, middle, end] = [off(0, 500), off(length / 2 - 500, length / 2 + 500), off(length - 500, length - 1)]
-  const ok = Math.abs(decoded.length - length) <= 1 && Math.max(start, middle, end) < 0.05
+  const ok = isLength(decoded.length, length, rate) && Math.max(start, middle, end) < 0.05
   const sizes = `${decoded.length - length} samples too long, ${Math.round(file.size / 1024)} kB`
   return { ok, detail: `${sizes}, off by ${[start, middle, end].map((one) => one.toFixed(4)).join(', ')} at the start, middle, end` }
 }
@@ -142,7 +178,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
   async 'also at a BPM whose bars are not whole samples'() {
     const bar = 240 / 133
     const audio = { a: clicks(bar, 133, 0), b: clicks(bar * 4, 133, 100), c: clicks(bar * 16, 133, 200) }
-    return aligned(worst(await render(together(names, { bpm: 133 }), audio, 300), 133, SHIFTS), 2)
+    return aligned(worst(await render(together(names, { bpm: 133 }), audio, 300), 133, SHIFTS), isFirefox ? 12 : 2)
   },
   async 'also when a file is 10 ms short or long'() {
     const audio = { a: clicks(8, 120, 0), b: clicks(7.99, 120, 100), c: clicks(8.01, 120, 200) }
@@ -260,7 +296,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     }
     const [first, last] = [offIn(0), offIn(rounds - 1)]
     // The tones move by up to 0.02 a sample, and a line can fall between two samples.
-    return { ok: first < 0.03 && last < 0.03, detail: `off by ${first.toFixed(4)} at first, ${last.toFixed(4)} after ${rounds} rounds` }
+    return { ok: first < 0.03 && last < (isFirefox ? 0.05 : 0.03), detail: `off by ${first.toFixed(4)} at first, ${last.toFixed(4)} after ${rounds} rounds` }
   },
   async 'a track of an arrangement waits for its area, and is never heard twice'() {
     const arrangement: Arrangement = { bars: 2, tracks: [{ stem: 'a', volume: 0.5, bars: [0] }, { stem: 'b', volume: 0.25, bars: [0, 1], states: ['one'] }] }
@@ -302,7 +338,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const whole = renderWithTail(pattern, grid, OPUS_RATE)
     const read = await new OfflineAudioContext(2, 1, OPUS_RATE).decodeAudioData(await (await encodeLoop(whole, 2 * OPUS_RATE)).arrayBuffer())
     const loudest = (from: number, to: number) => read.getChannelData(0).slice(from * OPUS_RATE, to * OPUS_RATE).reduce((most, one) => Math.max(most, Math.abs(one)), 0)
-    const ok = off < 0.001 && read.length === whole[0].length && loudest(0, 0.5) < 1e-3 && loudest(2, 2.1) > 0.02
+    const ok = off < 0.001 && isLength(read.length, whole[0].length, OPUS_RATE) && loudest(0, 0.5) < 1e-3 && loudest(2, 2.1) > 0.02
     return { ok, detail: `${got.map((one) => one.toFixed(2)).join(', ')}. The ogg: ${loudest(0, 0.5).toExponential(1)} at the start, ${loudest(2, 2.1).toFixed(2)} after its bar, ${read.length - whole[0].length} samples too long, off by ${off.toExponential(1)}` }
   },
   async 'with its first round, a loop still has no seam'() {
@@ -317,27 +353,61 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     return { ok: off < 3e-3, detail: `off by ${off.toExponential(1)} from the loop itself, around the seam and after` }
   },
   async 'a big arrangement starts with all its stems at once'() {
-    const context = new AudioContext()
-    await context.resume()
     const names = Array.from({ length: 10 }, (_, i) => `s${i}`)
     const tracks = names.map((stem) => ({ stem, volume: 0.05, bars: [0, 5] }))
-    const code = 'registerProcessor("ear", class extends AudioWorkletProcessor { process([input]) { if (input[0]) this.port.postMessage(input[0].slice()); return true } })'
-    await context.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })))
-    const ear = new AudioWorkletNode(context, 'ear')
-    const parts: Float32Array[] = []
-    ear.port.onmessage = ({ data }: MessageEvent<Float32Array>) => parts.push(data)
-    ear.connect(context.destination)
-    const engine = createEngine({ context, destination: ear, volume: 1 })
-    engine.setCue(live({ bars: 32, tracks }, {}))
-    for (const name of names) await engine.setAudio(name, constant(8))
-    const before = performance.now()
-    engine.start()
-    const took = performance.now() - before
-    await new Promise((done) => setTimeout(done, 800))
-    engine.dispose()
-    await context.close()
-    const levels = new Set(parts.flatMap((part) => [...part].map((one) => Math.round(one * 20))))
-    return { ok: levels.size === 2 && levels.has(10), detail: `levels ${[...levels].join(', ')} (0 and 10 when none is late), start() took ${took.toFixed(0)} ms` }
+    let took = 0
+    const heard = await listen(async (engine) => {
+      engine.setCue(live({ bars: 32, tracks }, {}))
+      for (const name of names) await engine.setAudio(name, constant(8))
+      const before = performance.now()
+      engine.start()
+      took = performance.now() - before
+      await pause(0.8)
+    })
+    let first = 0
+    while (first < 20 * RATE && Math.abs(heard(first / RATE)) < 0.01) first++
+    // Together they are 0.5. Without one of them it would be 0.45, but a browser may round off the edge a little.
+    const least = Math.min(...Array.from({ length: 0.05 * RATE }, (_, i) => heard((first + i) / RATE)))
+    return { ok: least > 0.46, detail: `at least ${least.toFixed(3)} from the first sample on (0.45 when one is late), start() took ${took.toFixed(0)} ms` }
+  },
+  async 'live: a count-in, a change on the bar, the click, other audio and stopping'() {
+    // A beat is 0.25 s. One stem is always at 0.2, and another at 0.3 comes in with the area.
+    const inside = addStem({ ...area('bar', 0.02), bpm: 240 }, { name: 'b', assetId: 'b' })
+    const both = { ...inside, states: inside.states.map((state) => ({ ...state, mix: { ...state.mix, b: 1 } })) }
+    const cue = { ...addState(both, { name: 'base', mix: { b: 1 } }), initial: 'base' }
+    const flat = (level: number) => buffer(4, (data) => data.fill(level))
+    let [begin, change, clicked, swapped, stopped] = [0, 0, 0, 0, 0]
+    const heard = await listen(async (engine, context) => {
+      engine.setCue(cue)
+      await engine.setAudio('a', flat(0.3))
+      await engine.setAudio('b', flat(0.2))
+      const about = context.currentTime + START + 1
+      engine.start({ countIn: 4 })
+      await pause(1.5)
+      change = engine.send('enter', '1').stems[0]?.at ?? 0
+      // The clock can go on while it starts. A bar is a second, and the change is on one.
+      begin = change - Math.round(change - about)
+      await pause(1.3)
+      engine.setClick(1)
+      clicked = context.currentTime
+      await pause(0.8)
+      engine.setClick(0)
+      await engine.setAudio('b', flat(0.4))
+      swapped = context.currentTime
+      await pause(0.5)
+      engine.stop()
+      stopped = context.currentTime
+      await pause(0.6)
+    })
+    /** The loudest just after a time, above what is there otherwise. */
+    const peak = (time: number, level: number) => Math.max(...Array.from({ length: 200 }, (_, i) => Math.abs(heard(time + i / RATE) - level)))
+    const nextBeat = begin + Math.ceil((clicked + 0.05 - begin) / 0.25) * 0.25
+    const counted = [0, 1, 2, 3].map((n) => peak(begin - 1 + n * 0.25, 0))
+    const clicks = [0, 1].map((n) => peak(nextBeat + n * 0.25, 0.5))
+    const levels = [begin - 0.1, begin + 0.1, change - 0.02, change + 0.1, swapped + 0.3, stopped + 0.4].map(heard)
+    const ok = Math.min(...counted) > 0.2 && Math.min(...clicks) > 0.4 && levels.every((one, i) => Math.abs(one - ([0, 0.2, 0.2, 0.5, 0.7, 0][i] ?? 0)) < 0.01)
+    const shown = (all: number[]) => all.map((one) => one.toFixed(2)).join(', ')
+    return { ok, detail: `counted ${shown(counted)}, clicks ${shown(clicks)}, levels ${shown(levels)}` }
   },
   async 'moving a filter, or taking it away, makes no click'() {
     const tone = buffer(8, (data) => data.forEach((_, i) => (data[i] = 0.5 * Math.sin((2 * Math.PI * 100 * i) / RATE))))
@@ -392,6 +462,19 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const ok = found.length === wanted.length && furthest < 3 && silent < 1e-6 && value(sound, START + 7.5 * beat) > 5e-4 && Math.abs(counted - 2) < 0.05 && playing === 0
     return { ok, detail: `${found.length} of ${wanted.length} clicks, at most ${furthest.toFixed(1)} samples off, with ${counted.toFixed(2)} beats to go after 5 of 7` }
   },
+  async 'a count-in and the click are heard at any tempo'() {
+    const context = new OfflineAudioContext(1, 10 * RATE, RATE)
+    const engine = createEngine({ context, volume: 1 })
+    engine.setCue(together(['a'], { bpm: 97, beatsPerBar: 3, bars: 1 }))
+    engine.setClick(1)
+    engine.start({ countIn: 3 })
+    const sound = (await context.startRendering()).getChannelData(0)
+    const peaks = Array.from({ length: 15 }, (_, n) => {
+      const at = Math.round((START + (n * 60) / 97) * RATE)
+      return Math.max(...sound.subarray(at, at + 200).map(Math.abs))
+    })
+    return { ok: Math.min(...peaks) > 0.4, detail: `the quietest of ${peaks.length} is ${Math.min(...peaks).toFixed(2)}` }
+  },
   async 'a range repeats exactly, and seeking lands on the beat'() {
     // Beats 5 to 8 of a 4-bar loop with a click on each beat, louder on beat 5; then on from beat 13 of the whole.
     const audio = buffer(8, (data) => {
@@ -443,7 +526,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     }
     const size = left.length
     const [start, end] = [off(0, 500), off(size - 500, size)]
-    return { ok: heard.length === size && start < 0.02 && end < 0.02, detail: `off by ${start.toFixed(4)} at the start, ${end.toFixed(4)} at the end` }
+    return { ok: isLength(heard.length, size, OPUS_RATE) && start < 0.02 && end < 0.02, detail: `off by ${start.toFixed(4)} at the start, ${end.toFixed(4)} at the end` }
   },
   'an ogg loop keeps its length and has no seam': () => oggTrial(OPUS_RATE),
   'also when it plays at 44100 Hz': () => oggTrial(RATE),
@@ -454,9 +537,10 @@ const results: Result[] = await Promise.all(
     try {
       return { name, ...(await run()) }
     } catch (error) {
+      if (error instanceof Skipped) return { name, ok: null, detail: error.message }
       return { name, ok: false, detail: String(error) }
     }
   }),
 )
-document.querySelector('#out')!.textContent = results.map(({ name, ok, detail }) => `${ok ? 'ok  ' : 'FAIL'}  ${name}: ${detail}`).join('\n')
-await fetch('/__audio-check', { method: 'POST', body: JSON.stringify(results) })
+document.querySelector('#out')!.textContent = results.map(({ name, ok, detail }) => `${ok === null ? 'skip' : ok ? 'ok  ' : 'FAIL'}  ${name}: ${detail}`).join('\n')
+await fetch(`/__audio-check${location.search}`, { method: 'POST', body: JSON.stringify(results) })

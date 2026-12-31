@@ -186,13 +186,14 @@ Files stay in the browser: nothing is uploaded. "Add demo loops" makes some if y
 
 ```bash
 npm test              # the logic
-npm run check:audio   # renders the engine in a headless Chromium and measures the samples
+npm run check:audio   # renders the engine in a headless Chromium and Firefox, and measures the samples
 npm run typecheck
 npm run lint
 npm run build         # into dist/
 ```
 
-`check:audio` needs an installed Chrome or Chromium; `CHROME_PATH` picks one.
+`check:audio` needs an installed Chrome or Chromium, and Firefox; `CHROME_PATH` and `FIREFOX_PATH` pick others. `npm run check:audio firefox` uses only
+that one. Firefox can't do some of the checks, and skips them.
 
 ## Licence
 
