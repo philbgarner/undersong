@@ -1,6 +1,6 @@
 // The frames of the studio: those of atomic-tui, with a background that gets darker towards the edges.
 import {
-  dialogControl, panel, toColor, windowControl, type CellPainter, type Color, type ControlDef,
+  defineControl, dialogControl, mixColor, panel, row, toColor, windowControl, type CellPainter, type Color, type ControlDef,
 } from 'atomic-tui'
 import { controlComponent } from 'atomic-tui/react'
 import { vignetteAt, vignetteRamp } from './shades.ts'
@@ -25,6 +25,20 @@ function withVignette<P extends object, S, St extends { background: Color }>(def
     },
   }
 }
+
+interface LitRowStyle { lit: Color }
+
+/** A row that lights up while the pointer is somewhere in it. `isLit`: also when that is over graphics, which the cells don't notice. */
+const litRow = defineControl<Parameters<NonNullable<typeof row.content>>[0]['props'] & { isLit?: boolean }, undefined, LitRowStyle>({
+  ...(row as object),
+  name: 'litRow',
+  // Unlike that of a button under the pointer, or it would no longer stand out.
+  style: ({ colors }) => ({ lit: mixColor(colors.surface, colors.accent, 0.22) }),
+  paint(c, painter) {
+    if (c.hovered || c.props.isLit) painter.fill(0, 0, c.cols, c.rows, ' ', { bg: c.style.lit })
+  },
+})
+export const LitRow = controlComponent(litRow)
 
 export const Panel = controlComponent(withVignette(panel))
 export const Window = controlComponent(withVignette(windowControl))

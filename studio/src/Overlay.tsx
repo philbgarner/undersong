@@ -1,5 +1,5 @@
 // Real graphics over the cells of the screen. The cells are kept free for them, and are what has the keyboard.
-import { useEffect, useRef, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { createContext, useContext, useEffect, useRef, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { defineControl, type UiKeyEvent, type UiNode } from 'atomic-tui'
 import { controlComponent, useTui } from 'atomic-tui/react'
@@ -62,6 +62,9 @@ function followAll() {
   request = followers.size > 0 ? requestAnimationFrame(followAll) : 0
 }
 
+/** Told when the pointer comes over graphics, and leaves them: the cells below don't notice. */
+export const OnOver = createContext<(isOver: boolean) => void>(() => {})
+
 interface OverlayProps extends PlaceProps {
   ref?: Ref<UiNode>
   width: number | 'fill'
@@ -72,6 +75,7 @@ interface OverlayProps extends PlaceProps {
 
 export function Overlay({ ref, style, children, ...place }: OverlayProps) {
   const tui = useTui()
+  const onOver = useContext(OnOver)
   const node = useRef<UiNode | null>(null)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -93,7 +97,7 @@ export function Overlay({ ref, style, children, ...place }: OverlayProps) {
         }}
         {...place}
       />
-      {createPortal(<div ref={box} style={{ position: 'fixed', display: 'none', touchAction: 'none', userSelect: 'none', ...style }}>{children}</div>, document.body)}
+      {createPortal(<div ref={box} onPointerEnter={() => onOver(true)} onPointerLeave={() => onOver(false)} style={{ position: 'fixed', display: 'none', touchAction: 'none', userSelect: 'none', ...style }}>{children}</div>, document.body)}
     </>
   )
 }

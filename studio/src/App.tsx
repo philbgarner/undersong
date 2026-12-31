@@ -4,15 +4,16 @@ import {
   Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
-import { PRESETS } from '../../src/synth/index.ts'
-import { Dialog, Panel } from './frames.ts'
+import { PRESETS, removeTrack, setTrackVolume } from '../../src/synth/index.ts'
+import { Dialog, LitRow, Panel } from './frames.ts'
 import { ArrangementEditor } from './ArrangementEditor.tsx'
 import { EffectsDialog } from './EffectsDialog.tsx'
 import { NumberField } from './NumberField.tsx'
+import { OnOver } from './Overlay.tsx'
 import { MetalDefs } from './hardware.tsx'
 import { LengthDialog } from './LengthDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
-import { areaList, areasFor, MODE_FADE, arrangementsWith, doubled, hasEffects, isMade, stemLabel, stemSource, withEffects, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, arrangementsWith, doubled, hasEffects, isInArea, isMade, stemLabel, stemSource, stemTree, withEffects, type Bench, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { usePlayKeys } from './keys.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
@@ -28,6 +29,7 @@ import { LOOP_VOLUME, METER_STEPS, START_VOLUME, useBench, useLive, type Live, t
 const playsItems = (areas: number): ListItem[] => [
   { id: 'always', label: 'always' },
   { id: 'never', label: 'never' },
+  { id: 'arrangement', label: 'in arrangement' },
   ...areaList(areas).map((area) => ({ id: area, label: `in area ${area}` })),
 ]
 /** The most rows of area buttons shown at once, where the panel doesn't scroll as a whole. */
@@ -37,8 +39,8 @@ const REPLACE = [
   { id: 'go', label: 'Lose them' },
 ]
 const REMOVE = [
-  { id: 'never', label: 'Never play it' },
-  { id: 'go', label: 'Remove it' },
+  { id: 'out', label: 'Take it out of there' },
+  { id: 'go', label: 'Remove it everywhere' },
   { id: 'keep', label: 'Cancel' },
 ]
 const CREDITS_HINT = 'Music by ...'
@@ -120,12 +122,28 @@ function status(live: LiveStem | undefined, playing: boolean): string {
   return live.level === 0 && live.target === 0 ? 'silent' : live.level === Math.round(live.target * METER_STEPS) ? 'playing' : 'fading'
 }
 
+/** What a stem does in one arrangement. The engine has it only for all of them together. */
+function liveIn(live: Live, bench: Pick<Bench, 'stems'>, id: string, parent: string): LiveStem | undefined {
+  const isOn = (one: string) => {
+    const now = live.stems[one]
+    return now !== undefined && (now.level > 0 || now.target > 0 || now.wait !== null)
+  }
+  const isElsewhere = !isOn(parent) && arrangementsWith(bench, id).some((other) => isOn(other.id))
+  return isElsewhere ? { level: 0, target: 0, resting: false, wait: null } : live.stems[id]
+}
+
 interface StemRowProps {
   stem: BenchStem
+  /** The arrangement that it is listed in, with its volume there. */
+  within?: { volume: number; isLast: boolean; onVolume(volume: number): void } | undefined
+  /** Of an arrangement with stems in it: whether they are shown. */
+  fold?: { isOpen: boolean; onToggle(): void } | undefined
   places: ListItem[]
   live: LiveStem | undefined
   playing: boolean
   roomy: boolean
+  /** Where it takes two rows: there is room for whole names. */
+  wide: boolean
   loading: boolean
   onChange(part: Partial<BenchStem>): void
   onCopy(): void
@@ -137,10 +155,10 @@ interface StemRowProps {
 }
 
 /** From here on there is room for a stem and its instrument in one row. */
-const ONE_ROW_COLS = 127
+const ONE_ROW_COLS = 135
 
 /** One row, or two where there is no room for that. */
-function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy, onRemove, onEdit, onEffects, onLength, saving }: StemRowProps) {
+function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loading, onChange, onCopy, onRemove, onEdit, onEffects, onLength, saving }: StemRowProps) {
   const [menu, setMenu] = useState(false)
   const opener = useRef<UiNode>(null)
   const items = useMemo<ListItem[]>(
@@ -151,6 +169,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
     ],
     [stem, saving],
   )
+  const [isOver, setOver] = useState(false)
   const { colors } = useTheme()
   const dim = useMemo(() => ({ text: colors.textDim }), [colors])
   const source = stemSource(stem)
@@ -161,15 +180,18 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
   const plain = !isMade(stem) && source === stem.name
   const instrument = (width: number) => <Label width={width} style={dim}>{plain ? '' : source}</Label>
   const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, length: onLength }
-  const plays = <Dropdown width={13} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
+  const lead = fold
+    ? <Button width={3} onClick={fold.onToggle}>{fold.isOpen ? '▼' : '►'}</Button>
+    : <Label width={3} style={dim}>{within ? (within.isLast ? ' └─' : ' ├─') : ''}</Label>
+  const plays = <Dropdown width={17} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
   const volume = (
     <Fader
-      name={`Volume of ${stemLabel(stem)}`} width={roomy ? 13 : 19} valueWidth={4} min={0} max={1} step={0.01} value={stem.volume} format={percent} start={stem.pattern ? LOOP_VOLUME : 1}
-      onChange={(next) => onChange({ volume: next })}
+      name={`Volume of ${stemLabel(stem)}`} width={roomy ? 13 : 19} valueWidth={4} min={0} max={1} step={0.01} value={within?.volume ?? stem.volume} format={percent}
+      start={within ? stem.volume : stem.pattern ? LOOP_VOLUME : 1} onChange={within?.onVolume ?? ((next) => onChange({ volume: next }))}
     />
   )
   const meter = <Meter level={playing ? (live?.level ?? 0) : 0} />
-  const state = <Label width={18}>{status(live, playing)}</Label>
+  const state = <Label width={18}>{stem.plays === 'arrangement' && !within ? 'in no arrangement' : status(live, playing)}</Label>
   const edit = (
     <>
       <Button ref={opener} onClick={() => setMenu(true)}>Edit</Button>
@@ -180,35 +202,44 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
   const remove = <Button onClick={onRemove}>x</Button>
   if (roomy) {
     return (
-      <Row gap={1}>
-        {name(20)}
-        {instrument(14)}
-        {plays}
-        {volume}
-        {meter}
-        {state}
-        {edit}
-        {copy}
-        {remove}
-      </Row>
+      <OnOver value={setOver}>
+        <LitRow width="fill" gap={1} isLit={isOver}>
+          {lead}
+          {name(20)}
+          {instrument(14)}
+          {plays}
+          {volume}
+          {meter}
+          {state}
+          {edit}
+          {copy}
+          {remove}
+        </LitRow>
+      </OnOver>
     )
   }
   return (
-    <Column>
-      <Row gap={1}>
-        {name(20)}
-        {instrument(10)}
-        {plays}
-        {edit}
-        {copy}
-        {remove}
-      </Row>
-      <Row gap={2}>
-        {volume}
-        {meter}
-        {state}
-      </Row>
-    </Column>
+    <OnOver value={setOver}>
+      <LitRow width="fill" isLit={isOver}>
+        <Column>
+          <Row gap={1}>
+            {lead}
+            {name(wide ? 20 : 14)}
+            {instrument(wide ? 14 : 6)}
+            {plays}
+            {edit}
+            {copy}
+            {remove}
+          </Row>
+          <Row gap={2}>
+            <Label width={2} />
+            {volume}
+            {meter}
+            {state}
+          </Row>
+        </Column>
+      </LitRow>
+    </OnOver>
   )
 }
 
@@ -230,6 +261,11 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const bench = useBench()
   const { name, mode, bpm, beatsPerBar, bars, quantize, fade, areas, stems } = bench.bench
   const places = useMemo(() => playsItems(areas), [areas])
+  // Arrangements can't be in one.
+  const ownPlaces = useMemo(() => places.filter(({ id }) => id !== 'arrangement'), [places])
+  const tree = useMemo(() => stemTree({ stems }), [stems])
+  /** The arrangements whose stems are not shown. */
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const live = useLive(bpm)
   const tour = useTour(TOUR_STEPS)
   const [volume, setVolume] = useState(START_VOLUME)
@@ -247,8 +283,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const [wrapped, setWrapped] = useStored('mix-tail', ['on', 'off'], 'off')
   const savingFor = (id: string, before = '') =>
     savingOf(wrapped === 'on', (next) => setWrapped(next ? 'on' : 'off'), (format) => bench.saveLoop(id, format, wrapped === 'on'), bench.loading, before)
-  /** A stem that is to be removed, though arrangements play it. */
-  const [removing, setRemoving] = useState<string | null>(null)
+  /** A stem that is to be removed from an arrangement, or from all. */
+  const [removing, setRemoving] = useState<{ id: string; from: string } | null>(null)
   const { loading, edited } = bench
   const empty = stems.length === 0
   // Loops made here fit any tempo, so they say nothing about it.
@@ -363,32 +399,48 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       <Button disabled={loading || !canArrange} onClick={bench.newArrangement}>{roomy ? ' New arrangement (A) ' : ' Arrange (A) '}</Button>
     </Row>
   )
+  /** `parent`: the arrangement that it is listed in. */
+  const stemRow = (stem: BenchStem, { parent, isLast = false, fold }: { parent?: BenchStem; isLast?: boolean; fold?: { isOpen: boolean; onToggle(): void } } = {}) => (
+    <StemRow
+      key={parent ? `${parent.id}\n${stem.id}` : stem.id}
+      stem={stem}
+      within={parent?.arrangement && {
+        volume: parent.arrangement.tracks.find((track) => track.stem === stem.id)?.volume ?? stem.volume,
+        isLast,
+        onVolume: (next) => parent.arrangement && bench.changeArrangement(parent.id, setTrackVolume(parent.arrangement, stem.id, next)),
+      }}
+      fold={fold}
+      places={stem.arrangement ? ownPlaces : places}
+      live={parent ? liveIn(live, bench.bench, stem.id, parent.id) : live.stems[stem.id]}
+      playing={live.playing}
+      roomy={roomy && cols >= ONE_ROW_COLS}
+      wide={cols >= ROOMY_COLS}
+      onChange={(part) => bench.changeStem(stem.id, part)}
+      loading={loading}
+      onCopy={() => bench.copyStem(stem.id)}
+      onRemove={() => (parent ? setRemoving({ id: stem.id, from: parent.id }) : bench.removeStem(stem.id))}
+      onEdit={() => {
+        setWithTone(false)
+        bench.edit(stem.id)
+      }}
+      onEffects={() => setEffects(stem.id)}
+      onLength={() => setMeasured(stem.id)}
+      saving={savingFor(stem.id, 'Save as ')}
+    />
+  )
   const stemRows = (
     <>
       {empty && (
         <Text>{loading ? 'Loading...' : 'Drop audio files or a saved project here, or add them with the button. No files? Press N to make a loop. Nothing is uploaded.'}</Text>
       )}
-      {stems.map((stem) => (
-        <StemRow
-          key={stem.id}
-          stem={stem}
-          places={places}
-          live={live.stems[stem.id]}
-          playing={live.playing}
-          roomy={roomy && cols >= ONE_ROW_COLS}
-          onChange={(part) => bench.changeStem(stem.id, part)}
-          loading={loading}
-          onCopy={() => bench.copyStem(stem.id)}
-          onRemove={() => (arrangementsWith(bench.bench, stem.id).length > 0 ? setRemoving(stem.id) : bench.removeStem(stem.id))}
-          onEdit={() => {
-            setWithTone(false)
-            bench.edit(stem.id)
-          }}
-          onEffects={() => setEffects(stem.id)}
-          onLength={() => setMeasured(stem.id)}
-          saving={savingFor(stem.id, 'Save as ')}
-        />
-      ))}
+      {tree.flatMap(({ stem, inside }) => {
+        const isOpen = !folded.has(stem.id)
+        const toggleFold = () => setFolded((old) => new Set(isOpen ? [...old, stem.id] : [...old].filter((id) => id !== stem.id)))
+        return [
+          stemRow(stem, inside.length > 0 ? { fold: { isOpen, onToggle: toggleFold } } : {}),
+          ...(isOpen ? inside.map((one, i) => stemRow(one, { parent: stem, isLast: i === inside.length - 1 })) : []),
+        ]
+      })}
       {twice.map(({ pair, both }) => (
         <Text key={pair.map(({ id }) => id).join(' ')} style={hint}>
           {`${pair.map(stemLabel).join(' and ')} can play together, and both have ${both.map(stemLabel).join(', ')} in them, so you would hear ${both.length === 1 ? 'that' : 'those'} twice.`}
@@ -480,7 +532,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
 
   const measuredStem = stems.find((stem) => stem.id === measured)
   const effected = stems.find((stem) => stem.id === effects)
-  const removed = stems.find(({ id }) => id === removing)
+  const removed = stems.find(({ id }) => id === removing?.id)
+  const removedFrom = stems.find(({ id }) => id === removing?.from)
   const arranger = edited?.arrangement && (
     <ArrangementEditor
       key={edited.id} bench={bench.bench} stem={edited} arrangement={edited.arrangement} playing={live.playing} loading={loading}
@@ -522,9 +575,9 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       />
       <Dialog
         open={removed !== undefined} title="Used in an arrangement" buttons={REMOVE}
-        message={removed && `${stemLabel(removed)} is played by ${arrangementsWith(bench.bench, removed.id).map(stemLabel).join(', ')}. Without it, that part of it goes too. To hear it only in there, let it never play by itself.`}
+        message={removed && removedFrom && `Take ${stemLabel(removed)} only out of ${stemLabel(removedFrom)}, or remove it for good? It is in: ${arrangementsWith(bench.bench, removed.id).map(stemLabel).join(', ')}.`}
         onSelect={(id) => {
-          if (removed && id === 'never') bench.changeStem(removed.id, { plays: 'never' })
+          if (removed && removedFrom?.arrangement && id === 'out') bench.changeArrangement(removedFrom.id, removeTrack(removedFrom.arrangement, removed.id))
           if (removed && id === 'go') bench.removeStem(removed.id)
           setRemoving(null)
         }}
@@ -594,6 +647,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         stem={effected} onClose={() => setEffects(null)}
         onEffects={(change) => effected && bench.changeStem(effected.id, withEffects(effected, change))}
         onCuts={(cuts) => effected && bench.changeStem(effected.id, cuts)} onShare={() => effected && bench.shareEffects(effected.id)}
+        onVolume={effected && (effected.plays === 'always' || isInArea(effected.plays)) && arrangementsWith(bench.bench, effected.id).length > 0 ? (next) => bench.changeStem(effected.id, { volume: next }) : undefined}
       />
       <Dialog
         open={timing} title="BPM, beats and bars" message={TIMING_HELP} buttons={CLOSE}

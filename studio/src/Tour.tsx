@@ -21,7 +21,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Choose where stems play',
-    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. "+ Area" adds more areas. Click a name to change it. The fader is its volume. Edit > Effects adds echo and reverb.',
+    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem: "in arrangement" plays it only as a part of those. "+ Area" adds more areas. Click a name to change it. The fader is its volume. Edit > Effects adds echo and reverb.',
   },
   {
     title: 'Play and trigger',
@@ -33,7 +33,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Arrange',
-    text: 'File > New arrangement (A) puts your stems together into one longer loop. Click the bars where each one plays. A stem that is set to an area is heard in it only while that area is on. "Save as..." makes a fixed mix.',
+    text: 'File > New arrangement (A) puts your stems together into one longer loop. Click the bars where each one plays. The list then shows them inside it. Set a stem to "in arrangement" to use it in several: it plays whenever one of them does. One set to an area waits for that area there too.',
   },
   {
     title: 'Save it',

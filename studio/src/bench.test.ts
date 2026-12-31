@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { addRule, DEFAULT_ECHO, DEFAULT_REVERB, parseProject, serializeProject, validateCue } from '../../src/index.ts'
+import { addRule, DEFAULT_ECHO, DEFAULT_REVERB, parseProject, serializeProject, heardSounds, validateCue } from '../../src/index.ts'
 import { createArrangement, createPattern, setHeard } from '../../src/synth/index.ts'
 import { arrangementsWith, doubled, effectsOf, shareEffects, withLoopBars, withCopy, withoutStem } from './bench.ts'
-import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemLabel, stemSource, withDurations, type Bench, type Plays } from './bench.ts'
+import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemTree, stemLabel, stemSource, withDurations, type Bench, type Plays } from './bench.ts'
 
 it('makes a cue that can be played', () => {
   expect(validateCue(benchCue(EMPTY_BENCH))).toEqual([])
@@ -67,8 +67,8 @@ it('plays the loop that is edited, with those heard along with it or alone', () 
   const stems = (['always', '1', '1', '2'] as Plays[]).map((plays, i) => ({ id: `s${i}`, name: 's', duration: 8, volume: 1, plays, echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB }))
   const places = (mode: Bench['mode'], others: boolean) => editingBench({ ...EMPTY_BENCH, mode, stems }, 's1', others).stems.map(({ plays }) => plays)
   expect(places('layers', true)).toEqual(['always', 'always', '1', '2'])
-  expect(places('layers', false)).toEqual(['never', 'always', 'never', 'never'])
-  expect(places('loops', true)).toEqual(['never', 'always', 'always', 'never'])
+  expect(places('layers', false)).toEqual(['arrangement', 'always', 'arrangement', 'arrangement'])
+  expect(places('loops', true)).toEqual(['arrangement', 'always', 'always', 'never'])
 })
 
 it('lets a stem have any name, and still knows its instrument or file', () => {
@@ -123,6 +123,38 @@ describe('arrangements', () => {
     const tracks = (id: string) => benchCue(editingBench({ ...bench, stems }, id, id !== 'c')).stems.find((stem) => stem.id === 'c')!.arrangement!.tracks
     expect(tracks('c')[0]!.states).toBeUndefined()
     expect(tracks('a')).toEqual([])
+  })
+
+  it('share a stem that plays whenever one of them does, and one that never plays is silent in them too', () => {
+    const song = (id: string, plays: Plays) => ({ ...base, id, name: id, duration: 16, plays, arrangement: setHeard(arrangement, { stem: 'b', volume: 1 }, 0, 7, true) })
+    const heard = (mode: Bench['mode'], plays: Plays, ...areas: string[]) => {
+      const stems = [{ ...bench.stems[0]!, plays }, { ...bench.stems[1]!, plays: 'arrangement' as const }, song('one', '1'), song('five', '5')]
+      const all: Bench = { ...bench, mode, areas: 5, stems }
+      const project = parseProject(serializeProject(benchProject(all)))
+      const back = projectBench(project, new Map([['a', 8], ['b', 8]]))
+      expect(new Map(back.stems.map((stem) => [stem.id, stem]))).toEqual(new Map(stems.map((stem) => [stem.id, stem])))
+      return heardSounds(project.cues[0]!, areas.map((area) => ['enter', area] as const)).map(({ stem }) => stem)
+    }
+    for (const mode of ['layers', 'loops'] as const) {
+      expect([heard(mode, 'arrangement'), heard(mode, 'arrangement', '1'), heard(mode, 'arrangement', '5')]).toEqual([[], ['a', 'b'], ['a', 'b']])
+      expect([heard(mode, 'never', '1'), heard(mode, 'never', '5')]).toEqual([['b'], ['b']])
+    }
+    // Locked to its area, also in the arrangement of another.
+    expect(heard('layers', '1', '5')).toEqual(['b'])
+  })
+
+  it('open as before from a project that was saved when "never" still meant only in arrangements', () => {
+    const stems = [{ ...bench.stems[0]!, plays: 'arrangement' as const }, ...bench.stems.slice(1)]
+    const cue = benchCue({ ...bench, stems })
+    expect(cue.states[0]!.mix).toEqual({ b: 1 })
+    expect(cue.stems.find(({ id }) => id === 'c')!.arrangement!.tracks[0]).not.toHaveProperty('states')
+  })
+
+  it('have their stems listed in them, in each, and the others by themselves', () => {
+    const tree = (all: Bench) => stemTree(all).map(({ stem, inside }) => [stem.id, ...inside.map(({ id }) => id)])
+    expect(tree(bench)).toEqual([['b'], ['c', 'a']])
+    expect(tree({ ...bench, stems: [...bench.stems, { ...bench.stems[2]!, id: 'd' }] })).toEqual([['b'], ['c', 'a'], ['d', 'a']])
+    expect(tree(withoutStem(bench, 'c'))).toEqual([['a'], ['b']])
   })
 
   it('tell when two of them would play a stem twice', () => {

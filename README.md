@@ -172,7 +172,9 @@ The keys A to ' and the row above play the sound like a piano, and Z and X chang
 With Record on, on the tab Keys, what you play while the loop plays is written into it as notes.
 A click gives the beat there, and a bar is counted in before a recording starts. Both can be switched off.
 Space plays and stops. Knobs and faders are dragged, with Shift for small steps, or turned with the arrow keys; a knob takes the wheel too. A double click goes back to the start, and the value can be typed.
-"New arrangement" puts stems together bar by bar into one longer piece. A stem of an area is heard in it only while that area is on.
+"New arrangement" puts stems together bar by bar into one longer piece. The list shows its stems inside it.
+A stem set to "in arrangement" can be in several, and plays whenever one of them does. One of an area waits for that area there too, and one set to
+"never" is silent everywhere.
 
 ```bash
 npm install

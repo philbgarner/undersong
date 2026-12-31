@@ -86,7 +86,7 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
   })
 
   function arrangementVersion({ bpm, beatsPerBar, stems }: Bench, arrangement: Arrangement): Version {
-    const used = arrangement.tracks.flatMap(({ stem, bars }) => (bars.length > 0 ? stems.filter(({ id }) => id === stem) : []))
+    const used = arrangement.tracks.flatMap(({ stem, bars }) => (bars.length > 0 ? stems.filter(({ id, plays }) => id === stem && plays !== 'never') : []))
     return {
       isMix: true,
       seconds: patternSeconds(arrangement, { bpm, beatsPerBar }),

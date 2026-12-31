@@ -1,5 +1,5 @@
-// The bench is simpler than a cue: every stem plays always, never, or while the player is in one area. An area either
-// adds its stems to the others, or its stems take the place of what played.
+// The bench is simpler than a cue: every stem plays always, never, only as a part of arrangements, or while the player is in one
+// area. An area either adds its stems to the others, or its stems take the place of what played.
 import { patternSeconds, PRESETS, removeTrack, usedStems, type Arrangement, type Pattern } from '../../src/synth/index.ts'
 import {
   addRule, addSection, addState, addStem, createCue, DEFAULT_ECHO, DEFAULT_REVERB, FILTER_HERTZ, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
@@ -8,7 +8,15 @@ import {
 
 /** Its number, from "1". A game's areas go by it, so it never changes. */
 export type Area = `${number}`
-export type Plays = 'always' | 'never' | Area
+/**
+ * When a stem plays. In an arrangement, one that plays always or in 'arrangement' follows that, one of an area waits for the area
+ * there too, and one that never plays is silent there too. 'arrangement' is not for arrangements themselves.
+ */
+export type Plays = 'always' | 'never' | 'arrangement' | Area
+
+const areaOf = (plays: Plays): Area | null => (plays === 'always' || plays === 'never' || plays === 'arrangement' ? null : plays)
+/** Whether it waits for an area. */
+export const isInArea = (plays: Plays) => areaOf(plays) !== null
 
 /** The first `count` areas. */
 export const areaList = (count: number): Area[] => Array.from({ length: count }, (_, i): Area => `${i + 1}`)
@@ -86,7 +94,7 @@ export const defaultPlays = (index: number): Plays => (index === 0 ? 'always' : 
 
 /** How many areas these stems need, and no fewer than `least`. */
 export const areasFor = (stems: readonly Pick<BenchStem, 'plays'>[], least: number) =>
-  Math.max(least, ...stems.map(({ plays }) => (plays === 'always' || plays === 'never' ? 0 : Number(plays))))
+  Math.max(least, ...stems.map(({ plays }) => Number(areaOf(plays) ?? 0)))
 
 const areaId = (area: Area) => `area-${area}`
 
@@ -121,12 +129,13 @@ const filtersOf = ({ lowCut = FILTER_HERTZ.min, highCut = FILTER_HERTZ.max }: { 
 
 export const hasEffects = (stem: BenchStem) => Object.values(effectsOf(stem)).some(({ amount }) => amount > 0) || Object.keys(filtersOf(stem)).length > 0
 
-/** The arrangement as the engine plays it: a stem of an area is heard in it only while that area is on. */
+/** The arrangement as the engine plays it: a stem of an area is heard in it only while that area is on, and one that never plays not at all. */
 const liveArrangement = (arrangement: Arrangement, stems: readonly BenchStem[]): Arrangement => ({
   ...arrangement,
   tracks: arrangement.tracks.map((track) => {
     const plays = stems.find(({ id }) => id === track.stem)?.plays ?? 'never'
-    return plays === 'always' || plays === 'never' ? track : { ...track, states: [areaId(plays)] }
+    const area = areaOf(plays)
+    return area ? { ...track, states: [areaId(area)] } : plays === 'never' ? { ...track, states: [] } : track
   }),
 })
 
@@ -144,18 +153,20 @@ const cueStem = ({ id, name, bars, volume, echo, reverb, lowCut, highCut, patter
 /** The bench as it is heard while one loop is edited: that loop always plays, with what is heard along with it, or alone. */
 export function editingBench(bench: Bench, id: string, withOthers: boolean): Bench {
   const place = bench.stems.find((stem) => stem.id === id)?.plays
-  const others = (plays: Plays): Plays => {
-    if (!withOthers) return 'never'
+  const others = ({ plays, arrangement }: BenchStem): Plays => {
+    // Not by itself, but an arrangement that is heard still has it.
+    const quiet = arrangement || plays === 'never' ? 'never' : 'arrangement'
+    if (!withOthers) return quiet
+    if (bench.mode === 'layers' || plays === 'never') return plays
     // Loops that take each other's place are never heard together, only those of one place.
-    if (bench.mode === 'loops') return plays === place && plays !== 'never' ? 'always' : 'never'
-    return plays
+    return plays === place && plays !== 'arrangement' ? 'always' : isInArea(plays) ? 'never' : quiet
   }
   return {
     ...bench,
     mode: 'layers',
     stems: bench.stems.map((stem) => ({
       ...stem,
-      plays: stem.id === id ? 'always' : others(stem.plays),
+      plays: stem.id === id ? 'always' : others(stem),
       // It is heard by itself, not only in the bars that an arrangement gives it.
       ...(stem.arrangement ? { arrangement: removeTrack(stem.arrangement, id) } : {}),
     })),
@@ -201,6 +212,17 @@ export function withCopy(bench: Bench, id: string, copyId: string): Bench {
 export const arrangementsWith = ({ stems }: Pick<Bench, 'stems'>, id: string) =>
   stems.filter(({ arrangement }) => arrangement && usedStems(arrangement).includes(id))
 
+/** The stems as they are listed: those that arrangements play are in there, in each of them, and the others stand by themselves. */
+export function stemTree({ stems }: Pick<Bench, 'stems'>): { stem: BenchStem; inside: BenchStem[] }[] {
+  const inside = ({ arrangement }: BenchStem) => {
+    const used = new Set(arrangement ? usedStems(arrangement) : [])
+    return stems.filter(({ id }) => used.has(id))
+  }
+  const all = stems.map((stem) => ({ stem, inside: inside(stem) }))
+  const taken = new Set(all.flatMap((one) => one.inside))
+  return all.filter(({ stem }) => !taken.has(stem))
+}
+
 /** Takes out a stem, also from the arrangements that play it. */
 export const withoutStem = (bench: Bench, id: string): Bench => ({
   ...bench,
@@ -215,10 +237,14 @@ export function doubled({ mode, stems }: Pick<Bench, 'mode' | 'stems'>): { pair:
   const mixes = stems.filter(({ arrangement }) => arrangement)
   return mixes.flatMap((one, i) => mixes.slice(i + 1).flatMap((other) => {
     if (!together(one.plays, other.plays)) return []
-    const both = stems.filter(({ id }) => [one, other].every(({ arrangement }) => arrangement && usedStems(arrangement).includes(id)))
+    const both = stems.filter(({ id, plays }) => plays !== 'never' && [one, other].every(({ arrangement }) => arrangement && usedStems(arrangement).includes(id)))
     return both.length > 0 ? [{ pair: [one, other] as [BenchStem, BenchStem], both }] : []
   }))
 }
+
+/** That a stem never plays is said outright: one that nothing says anything about plays only in arrangements. */
+const silenced = (stems: readonly BenchStem[]) =>
+  Object.fromEntries(stems.filter(({ plays, arrangement }) => plays === 'never' && !arrangement).map(({ id }) => [id, 0]))
 
 /** Every place is a section, with the stems that play there. An area without stems changes nothing. */
 function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
@@ -232,11 +258,11 @@ function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Benc
       cue = addSection(cue, { id, name, bars: length })
       for (const stem of own) cue = addStem(cue, cueStem(stem, stems, id))
     }
-    cue = addState(cue, { id, name, ...(own.length > 0 ? { section: id } : {}) })
+    cue = addState(cue, { id, name, ...(plays === 'always' ? { mix: silenced(stems) } : {}), ...(own.length > 0 ? { section: id } : {}) })
     if (plays !== 'always') cue = addRule(cue, { on: 'enter', off: 'leave', target: plays, state: id, quantize, fade })
   }
   // Silent, but still shown.
-  for (const stem of stems) if (stem.plays === 'never') cue = addStem(cue, cueStem(stem, stems))
+  for (const stem of stems) if (stem.plays === 'never' || stem.plays === 'arrangement') cue = addStem(cue, cueStem(stem, stems))
   return { ...cue, initial: 'always' }
 }
 
@@ -244,7 +270,7 @@ function layersCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Ben
   const mixOf = (plays: Plays) => Object.fromEntries(stems.filter((stem) => stem.plays === plays).map(({ id }) => [id, 1]))
   let cue = createCue({ id: 'bench', name: 'Bench', bpm, beatsPerBar, bars })
   for (const stem of stems) cue = addStem(cue, cueStem(stem, stems))
-  cue = { ...addState(cue, { id: 'always', name: 'Always', mix: mixOf('always') }), initial: 'always' }
+  cue = { ...addState(cue, { id: 'always', name: 'Always', mix: { ...mixOf('always'), ...silenced(stems) } }), initial: 'always' }
   for (const area of areaList(areas)) {
     cue = addState(cue, { id: areaId(area), name: `Area ${area}`, mix: mixOf(area) })
     cue = addRule(cue, { on: 'enter', off: 'leave', target: area, state: areaId(area), quantize, fade })
@@ -287,14 +313,17 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
   const { name, bpm, beatsPerBar, bars } = cue
   const mode: Mode = cue.sections?.length ? 'loops' : 'layers'
   const areas = cue.states.filter((state) => /^area-\d+$/.test(state.id)).length
-  const placeOf = (stem: string, section: string | undefined): Plays => {
-    const place = mode === 'loops' ? section : cue.states.find((state) => Object.hasOwn(state.mix, stem))?.id
-    return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? 'never')
+  const placeOf = ({ id, section, arrangement }: Stem): Plays => {
+    const state = cue.states.find(({ mix }) => Object.hasOwn(mix, id))
+    if (state?.mix[id] === 0) return 'never'
+    const place = mode === 'loops' ? section : state?.id
+    return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? (arrangement ? 'never' : 'arrangement'))
   }
-  const stems = cue.stems.map(({ id, name, volume, section, echo = DEFAULT_ECHO, reverb = DEFAULT_REVERB, lowCut, highCut, bars, arrangement: live }): BenchStem => {
+  const stems = cue.stems.map((stem): BenchStem => {
+    const { id, name, volume, echo = DEFAULT_ECHO, reverb = DEFAULT_REVERB, lowCut, highCut, bars, arrangement: live } = stem
     const arrangement = live && { ...live, tracks: live.tracks.map(({ stem, volume, bars }) => ({ stem, volume, bars })) }
     const { pattern, file } = project.assets.find((asset) => asset.id === id) ?? {}
-    return { id, name, volume, duration: arrangement ? patternSeconds(arrangement, cue) : (durations.get(id) ?? 0), plays: placeOf(id, section), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : arrangement ? { arrangement } : { file, ...(bars === undefined ? {} : { bars }) }) }
+    return { id, name, volume, duration: arrangement ? patternSeconds(arrangement, cue) : (durations.get(id) ?? 0), plays: placeOf(stem), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : arrangement ? { arrangement } : { file, ...(bars === undefined ? {} : { bars }) }) }
   })
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
   const bench: Bench = {

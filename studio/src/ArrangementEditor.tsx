@@ -6,7 +6,7 @@ import {
   ARRANGEMENT_BARS_MAX, isHeard, setArrangementBars, setHeard, setTrackVolume, usedStems, type Arrangement,
 } from '../../src/synth/index.ts'
 import { Panel } from './frames.ts'
-import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
+import { isInArea, stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
 import { usePlayKeys } from './keys.ts'
 import { NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
 import { SaveButton, type Saving } from './SaveButton.tsx'
@@ -99,7 +99,9 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
   const every = cell > `${to}`.length ? 1 : GROUP
   const numbers = Array.from({ length: Math.ceil((to - from) / every) }, (_, i) => `${from + i * every + 1}`.padEnd(every * cell)).join('')
   const isEmpty = blocks.length === 0
-  const waiting = stems.filter(({ id, plays }) => plays !== 'always' && plays !== 'never' && usedStems(arrangement).includes(id))
+  const used = stems.filter(({ id }) => usedStems(arrangement).includes(id))
+  const waiting = used.filter(({ plays }) => isInArea(plays))
+  const silent = used.filter(({ plays }) => plays === 'never')
 
   return (
     <BeforeTurn value={split}>
@@ -157,9 +159,10 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
         <Label>{compact ? 'Changes to a stem are heard here too.' : 'It plays the stems themselves, so what you change in one of them, its notes or effects, is heard here too.'}</Label>
         {waiting.length > 0 && (
           <Label>
-            {`Only in its area: ${waiting.map((one) => `${stemLabel(one)} (area ${one.plays})`).join(', ')}.${compact ? '' : ' Here you hear everything.'}`}
+            {`Only in its area: ${waiting.map((one) => `${stemLabel(one)} (area ${one.plays})`).join(', ')}.${compact ? '' : ' Here you hear it anyway.'}`}
           </Label>
         )}
+        {silent.length > 0 && <Label>{`Set to never play, so silent here too: ${silent.map(stemLabel).join(', ')}.`}</Label>}
         <Label>{TIMELINE_HINT}</Label>
       </Below>
     </BeforeTurn>
