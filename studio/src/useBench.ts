@@ -2,9 +2,11 @@ import { useEffect, useEffectEvent, useState } from 'react'
 import { createLog } from 'atomic-tui'
 import {
   beatSeconds, createEngine, fitLength, packProject, PROJECT_EXTENSION, serializeProject, SETTINGS_EXTENSION, uniqueFileName, uniqueId,
-  unpackProject, type BeatRange, type Changes,
+  unpackProject, type BeatRange, type Changes, type Grid, type Stereo,
 } from '../../src/index.ts'
-import { createComposition, createPattern, renderNote, type Composition, type Instrument, type Pattern, type Preset } from '../../src/synth/index.ts'
+import {
+  createComposition, createPattern, renderNote, renderPatternNote, type Composition, type Instrument, type Note, type Pattern, type Preset,
+} from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
 import {
   areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, stemLabel, withCopy, withDurations, withoutStem, type Area, type Bench,
@@ -43,11 +45,19 @@ const TRY_SECONDS = 0.25
 
 /** Plays some notes at once, to hear what they are, instead of those before. */
 function tryNotes(instrument: Instrument, pitches: readonly number[], seconds: number) {
+  const held = Math.max(seconds, instrument.attack + TRY_SECONDS)
+  trySounds(pitches.map((pitch) => renderNote(instrument, pitch, held, engine.context.sampleRate)))
+}
+
+/** Plays one note of a loop with its effect, as it is there. */
+function tryNote(pattern: Pattern, note: Note, grid: Grid) {
+  trySounds([renderPatternNote(pattern, note, grid, engine.context.sampleRate)], note.volume)
+}
+
+function trySounds(sounds: readonly Stereo[], volume = 1) {
   const context = engine.context as AudioContext
   void context.resume()
   hush()
-  const held = Math.max(seconds, instrument.attack + TRY_SECONDS)
-  const sounds = pitches.map((pitch) => renderNote(instrument, pitch, held, context.sampleRate))
   const frames = sounds[0]?.[0].length
   if (!frames) return
   const buffer = context.createBuffer(2, frames, context.sampleRate)
@@ -61,7 +71,7 @@ function tryNotes(instrument: Instrument, pitches: readonly number[], seconds: n
   source.buffer = buffer
   const gain = context.createGain()
   // Several are as loud together as they are in a loop.
-  gain.gain.value = loudness * LOOP_VOLUME * (pitches.length > 1 ? 0.7 : 1)
+  gain.gain.value = volume * loudness * LOOP_VOLUME * (sounds.length > 1 ? 0.7 : 1)
   source.connect(gain).connect(context.destination)
   source.onended = () => gain.disconnect()
   source.start()
@@ -402,6 +412,7 @@ export function useBench() {
     withOthers,
     setWithOthers,
     tryNotes,
+    tryNote,
     saveLoop: (id: string) => void saveLoop(id),
 
     /** The sound of a file, or of a stem by its id. */

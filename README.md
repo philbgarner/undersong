@@ -80,6 +80,8 @@ const file = await encodeLoop(sound)                                        // a
 ```
 
 - `setChord` and `fillChords` write chords in the key of the pattern as ordinary notes. Each one is turned so that its voices move little.
+- `setNoteEffect` gives one note what trackers have: a slide, arpeggio, vibrato, retrigger, volume slide, note cut or note delay.
+  `NOTE_EFFECTS` has the limits of each.
 - `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.
 - What rings on past the end is at the start of the loop, so it repeats without a seam. The ogg file keeps that.
 - `mixComposition` puts sounds together bar by bar into one longer loop: `setHeard` says in which bars each one plays. A project

@@ -26,6 +26,16 @@ function shapeOf({ root, scale }: Key, { degree, kind }: Chord) {
   return { base: (root + above(degree)) % 12, shape: TAKES[kind].map((take) => above(degree + take) - above(degree)) }
 }
 
+/** The two notes above one that make a chord with it in the key, in semitones. */
+export function chordAbove({ root, scale }: Key, pitch: number): [number, number] {
+  const steps = chordScale(scale)
+  const degree = steps.indexOf((((pitch - root) % 12) + 12) % 12)
+  // One outside the scale has no chord of its own.
+  if (degree < 0) return [steps.includes(4) ? 4 : 3, 7]
+  const [, third = 4, fifth = 7] = shapeOf({ root, scale }, { degree, kind: 'triad' }).shape
+  return [third, fifth]
+}
+
 const ENDINGS: Readonly<Record<string, string>> = {
   '0,4,7': '', '0,3,7': 'm', '0,3,6': 'dim', '0,4,8': 'aug',
   '0,4,7,11': 'maj7', '0,4,7,10': '7', '0,3,7,10': 'm7', '0,3,6,10': 'm7b5', '0,3,6,9': 'dim7', '0,3,7,11': 'mM7', '0,4,8,11': 'M7#5',
@@ -99,13 +109,26 @@ function write(pattern: Pattern, chords: Chords, chord: PlacedChord): Pattern {
   return { ...pattern, chords, notes: [...others, ...made].sort((a, b) => a.step - b.step || a.pitch - b.pitch) }
 }
 
-/** Writes every chord anew, such as in another key. */
+/** Which of the notes of chords that begin together it is, from the lowest. */
+const placeInChord = (note: Note, notes: readonly Note[]) =>
+  `${note.step}/${notes.filter((other) => other.chord && other.step === note.step && other.pitch < note.pitch).length}`
+
+/** Writes every chord anew, such as in another key. A note keeps its effect when there still is one in its place. */
 export function writeChords(pattern: Pattern, change: Partial<Omit<Chords, 'placed'>> = {}): Pattern {
   if (!pattern.chords) return pattern
   const chords = { ...pattern.chords, ...change }
-  return chords.placed.reduce(
+  const effects = new Map(pattern.notes.flatMap((note) => (note.chord && note.effect ? [[placeInChord(note, pattern.notes), note.effect] as const] : [])))
+  const made = chords.placed.reduce(
     (made, chord) => write(made, chords, chord), { ...pattern, chords, notes: pattern.notes.filter((note) => !note.chord) } as Pattern,
   )
+  if (effects.size === 0) return made
+  return {
+    ...made,
+    notes: made.notes.map((note) => {
+      const effect = note.chord && effects.get(placeInChord(note, made.notes))
+      return effect ? { ...note, effect } : note
+    }),
+  }
 }
 
 /** Where chords go at first, for a sound whose notes begin at `low`. */

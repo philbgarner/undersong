@@ -1,9 +1,10 @@
 import { barSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
 import { areChordsGood, writeChords } from './chords.ts'
+import { isNoteEffectGood } from './noteEffects.ts'
 import { TONE_CYCLES_MAX, toneWave } from './tone.ts'
 import { INSTRUMENT_RANGES, PRESETS, type Preset, type Range } from './presets.ts'
-import { WAVES, type Instrument, type Note, type Pattern, type PlacedChord, type ScaleId } from './types.ts'
+import { WAVES, type Instrument, type Note, type NoteEffect, type Pattern, type PlacedChord, type ScaleId } from './types.ts'
 
 // Editing a pattern. Every function returns a new one and leaves the old one alone.
 
@@ -74,6 +75,17 @@ export const removeNote = (pattern: Pattern, step: number, pitch: number): Patte
   ...pattern, notes: pattern.notes.filter((note) => note.step !== step || note.pitch !== pitch),
 })
 
+/** Gives the note that begins there an effect instead of the one it has, or takes that away with null. */
+export const setNoteEffect = (pattern: Pattern, step: number, pitch: number, effect: NoteEffect | null): Pattern => ({
+  ...pattern,
+  notes: pattern.notes.map((note) => {
+    if (note.step !== step || note.pitch !== pitch) return note
+    const plain = { ...note }
+    delete plain.effect
+    return effect ? { ...plain, effect } : plain
+  }),
+})
+
 /** Longer: the bars there are repeat. Shorter: the last ones go. */
 export function setBars(pattern: Pattern, bars: number, grid: Pick<Grid, 'beatsPerBar'>): Pattern {
   const before = patternSteps(pattern, grid)
@@ -125,11 +137,12 @@ export function setKey(pattern: Pattern, root: number, scale: ScaleId): Pattern 
     return pitch + shift + near
   }
   // Chords are written anew in the new key. Only the other notes have to be moved.
-  const moved = pattern.notes.filter((note) => !note.chord || !pattern.chords).reduce(
+  const isWritten = (note: Note) => note.chord === true && pattern.chords !== undefined
+  const moved = pattern.notes.filter((note) => !isWritten(note)).reduce(
     (made, note) => putNote(made, { ...note, pitch: Math.min(PITCH_MAX, Math.max(0, move(note.pitch))) }),
     { ...pattern, root, scale, notes: [] } as Pattern,
   )
-  return writeChords(moved)
+  return writeChords({ ...moved, notes: [...moved.notes, ...pattern.notes.filter(isWritten)] })
 }
 
 const within = (value: number, { min, max }: Range) => value >= min && value <= max
@@ -171,5 +184,6 @@ export function validatePattern(pattern: Pattern): string[] {
   const isGood = ({ step, length, pitch, volume }: Note) =>
     whole(step, 0, Infinity) && whole(length, 1, Infinity) && whole(pitch, 0, highest) && within(volume, { min: 0, max: 1 })
   check(notes.every(isGood), 'A note is out of range')
+  check(notes.every(({ effect }) => !effect || isNoteEffectGood(effect, Boolean(drums))), 'The effect of a note is out of range')
   return problems
 }

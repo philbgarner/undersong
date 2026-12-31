@@ -2,6 +2,7 @@
 import { defineControl, mixColor, type CellPainter, type Color, type ControlView } from 'atomic-tui'
 import { controlComponent } from 'atomic-tui/react'
 import type { Note } from '../../src/synth/index.ts'
+import { EFFECT_ITEMS } from './noteEffectItems.ts'
 import { SOFT } from './sound.ts'
 
 export interface GridRow {
@@ -63,6 +64,8 @@ interface NoteGridStyle {
   bar: Color
   note: Color
   soft: Color
+  /** The sign of an effect, on a note. */
+  sign: Color
   cursor: Color
 }
 type View = ControlView<NoteGridProps, NoteGridState, NoteGridStyle>
@@ -116,6 +119,7 @@ function paint(c: View, painter: CellPainter) {
       const gap = cell > 1 && end <= to ? 1 : 0
       painter.fill(names + (first - from) * cell, y, (last - first) * cell - gap, 1, '█', { fg })
       if (gap) painter.put(names + (last - from) * cell - 1, y, '▌', { fg })
+      if (note.effect && note.step >= from) painter.put(names + (first - from) * cell, y, EFFECT_ITEMS[note.effect.kind].sign, { fg: style.sign, bg: fg })
     }
   })
   if (c.focused) {
@@ -128,7 +132,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   name: 'noteGrid',
   init: () => ({ col: 0, row: 0, over: null }),
   style: ({ colors }) => ({
-    text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim,
+    text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim, sign: colors.surface,
     cursor: colors.accent,
   }),
   measure: ({ props }) => ({ cols: labelOf(props) + (props.to - props.from) * props.cell, rows: props.rows.length }),

@@ -63,10 +63,27 @@ export interface Drum {
 
 export type ScaleId = 'minor' | 'major' | 'minor-pentatonic' | 'major-pentatonic' | 'dorian' | 'phrygian' | 'harmonic-minor'
 
+/**
+ * - slide: glides in from the note before it. The amount is how long that takes, in seconds.
+ * - arpeggio: goes round between the note and the two above it that make a chord in the key. Notes per second.
+ * - vibrato: the pitch goes up and down. How far, in semitones.
+ * - retrigger: begins again and again while it lasts. Times per beat, a whole number.
+ * - fade-in, fade-out: over which part of the note, from 0 to 1.
+ * - cut: ends at once after this part of the note, from 0 to 1.
+ * - delay: begins later, by this part of a beat. It ends when it would have.
+ */
+export type NoteEffectKind = 'slide' | 'arpeggio' | 'vibrato' | 'retrigger' | 'fade-in' | 'fade-out' | 'cut' | 'delay'
+
+export interface NoteEffect {
+  kind: NoteEffectKind
+  /** What it means depends on the kind. NOTE_EFFECTS has the limits. */
+  amount: number
+}
+
 export interface Note {
   /** When it begins, from 0. */
   step: number
-  /** In steps. A drum doesn't use it. */
+  /** In steps. For a drum it is only how long a retrigger goes on. */
   length: number
   /** A MIDI note number: 60 is the middle C, 69 the A of 440 Hz. In a drum kit: which of the drums, from 0. */
   pitch: number
@@ -74,6 +91,7 @@ export interface Note {
   volume: number
   /** It belongs to one of the pattern's chords. */
   chord?: boolean
+  effect?: NoteEffect
 }
 
 export type ChordKind = 'triad' | 'seventh' | 'sus2' | 'sus4' | 'fifth'

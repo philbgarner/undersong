@@ -5,14 +5,15 @@ import {
   Button, Checkbox, Column, Dropdown, Label, RadioGroup, Row, Slider, Spacer, TextField, useGrid, useShortcut,
 } from 'atomic-tui/react'
 import {
-  changeInstrument, isInScale, noteAt, NOTE_NAMES, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, PRESETS, putNote, removeNote, setBars,
-  setKey, setStepsPerBeat, STEPS_PER_BEAT, withPreset, type Instrument, type Note, type Pattern, type ScaleId, type Tone,
+  changeInstrument, isInScale, noteAt, NOTE_EFFECT_KINDS, NOTE_EFFECTS, NOTE_NAMES, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, PRESETS, putNote, removeNote, setBars,
+  setKey, setNoteEffect, setStepsPerBeat, STEPS_PER_BEAT, withPreset, type Instrument, type Note, type NoteEffectKind, type Pattern, type ScaleId, type Tone,
 } from '../../src/synth/index.ts'
 import { Panel } from './frames.ts'
 import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
 import { ChordBar } from './ChordBar.tsx'
 import { EnvelopeShape } from './EnvelopeShape.ts'
 import { InstrumentDialog } from './InstrumentDialog.tsx'
+import { EFFECT_ITEMS, effectFromSlider, effectToSlider } from './noteEffectItems.ts'
 import { GRID_LABEL, NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
 import { ENVELOPES, fromSlider, percent, presetInstrument, SOFT, time, toSlider, withLength } from './sound.ts'
 import { ToneDialog, type Source } from './ToneDialog.tsx'
@@ -99,6 +100,8 @@ export interface LoopEditorProps {
   onSave(): void
   onDone(): void
   onTry(instrument: Instrument, pitches: readonly number[], seconds: number): void
+  /** One of its notes, with the effect that has. */
+  onTryNote(pattern: Pattern, note: Note): void
   /** The stems a tone can be cut from. */
   sounds: readonly { id: string; name: string }[]
   onLoad(from: string | File): Promise<Source>
@@ -119,6 +122,11 @@ export function LoopEditor(props: LoopEditorProps) {
   const [more, setMore] = useState(false)
   const [cutting, setCutting] = useState(props.startWithTone)
   const [mode, setMode] = useState<'notes' | 'chords'>(pattern.chords?.placed.length ? 'chords' : 'notes')
+  /** The effect that a click gives to a note. Null: clicks write notes. */
+  const [effect, setEffect] = useState<NoteEffectKind | null>(null)
+  const [amounts, setAmounts] = useState<Partial<Record<NoteEffectKind, number>>>({})
+  /** The note that got it last, which follows the slider. */
+  const [given, setGiven] = useState<Pick<Note, 'step' | 'pitch'> | null>(null)
   const drag = useRef<Drag | null>(null)
   const drags = useRef(0)
   useShortcut('Ctrl+Z', undo, { enabled: canUndo })
@@ -144,12 +152,38 @@ export function LoopEditor(props: LoopEditorProps) {
   const rows = useMemo(() => rowsOf(pattern, all), [pattern, all])
   const wide = cols >= WIDE_COLS
   const compact = cols < 100 || screenRows < 30
-  const height = Math.min(rows.length, Math.max(ROWS_MAX, drums?.length ?? 0), Math.max(isDrums ? rows.length : 8, screenRows - (compact ? 21 : wide ? 21 : 26) - (mode === 'chords' ? 5 : 0)))
+  const height = Math.min(rows.length, Math.max(ROWS_MAX, drums?.length ?? 0), Math.max(isDrums ? rows.length : 8, screenRows - (compact ? 22 : wide ? 22 : 27) - (mode === 'chords' ? 5 : 0)))
   const lowest = isDrums ? 0 : clamp(rows.findIndex(({ pitch }) => pitch >= low), 0, rows.length - height)
   const shown = useMemo(() => rows.slice(lowest, lowest + height).reverse(), [rows, lowest, height])
   const scroll = (by: number) => {
     const next = rows[clamp(lowest + by, 0, rows.length - height)]
     if (next && !isDrums) setLow(next.pitch)
+  }
+
+  const effectSteps = isDrums ? stepsPerBeat : 0
+  const effectAt = (kind: NoteEffectKind) => effectToSlider(kind, amounts[kind] ?? NOTE_EFFECTS[kind].start, effectSteps)
+  const isGiven = (note: Note) => note.effect?.kind === effect && note.step === given?.step && note.pitch === given.pitch
+  const giveEffect = (kind: NoteEffectKind, at: number, pitch: number) => {
+    const note = isDrums ? notes.find((one) => one.pitch === pitch && one.step === at) : noteAt(pattern, at, pitch)
+    if (!note) return
+    const isOff = note.effect?.kind === kind
+    const next = setNoteEffect(pattern, note.step, pitch, isOff ? null : { kind, amount: effectFromSlider(kind, effectAt(kind), effectSteps) })
+    // What it had stays on the slider, to give it to others.
+    if (isOff && note.effect) setAmounts({ ...amounts, [kind]: note.effect.amount })
+    setGiven(isOff ? null : { step: note.step, pitch })
+    change(next)
+    const now = next.notes.find((one) => one.step === note.step && one.pitch === pitch)
+    if (now) props.onTryNote(next, now)
+  }
+  const slideEffect = (kind: NoteEffectKind, at: number) => {
+    const amount = effectFromSlider(kind, at, effectSteps)
+    setAmounts({ ...amounts, [kind]: amount })
+    const note = notes.find(isGiven)
+    if (note) change(setNoteEffect(pattern, note.step, note.pitch, { kind, amount }), `effect-${note.step}-${note.pitch}`)
+  }
+  const hearGiven = () => {
+    const note = notes.find(isGiven)
+    if (note) props.onTryNote(pattern, note)
   }
 
   const secondsOf = (length: number) => (length * 60) / bpm / stepsPerBeat
@@ -165,6 +199,10 @@ export function LoopEditor(props: LoopEditorProps) {
 
   const press = ({ step: at, pitch, shift }: GridSpot) => {
     if (isDrums) setDrum(pitch)
+    if (effect) {
+      giveEffect(effect, at, pitch)
+      return
+    }
     const group = `drag-${drags.current++}`
     const there = isDrums ? notes.find((note) => note.pitch === pitch && note.step === at) : noteAt(pattern, at, pitch)
     if (there && shift) {
@@ -229,6 +267,13 @@ export function LoopEditor(props: LoopEditorProps) {
   const barItems = useMemo<ListItem[]>(
     () => [...new Set([...BARS, bars])].sort((a, b) => a - b).map((count) => ({ id: `${count}`, label: `${count}` })),
     [bars],
+  )
+  const effectItems = useMemo<ListItem[]>(
+    () => [
+      { id: '', label: 'None' },
+      ...NOTE_EFFECT_KINDS.filter((kind) => !isDrums || NOTE_EFFECTS[kind].drums).map((kind) => ({ id: kind, label: `${EFFECT_ITEMS[kind].sign} ${EFFECT_ITEMS[kind].label}` })),
+    ],
+    [isDrums],
   )
   const drumItems = useMemo<ListItem[]>(() => (drums ?? []).map(({ name }, i) => ({ id: `${i}`, label: name })), [drums])
   const setPreset = (id: string) => {
@@ -320,8 +365,23 @@ export function LoopEditor(props: LoopEditorProps) {
           <Button disabled={!canUndo} onClick={undo}> Undo </Button>
           <Button disabled={notes.length === 0} onClick={clear}> Clear </Button>
         </Row>
+        <Row gap={1}>
+          <Label>Note effect</Label>
+          <Dropdown width={24} maxRows={9} items={effectItems} value={effect ?? ''} onChange={(id) => {
+            setEffect(id === '' ? null : id as NoteEffectKind)
+            setGiven(null)
+          }} />
+          {effect && <Label width={6}>{EFFECT_ITEMS[effect].slider}</Label>}
+          {effect && (
+            <Slider
+              width={compact ? 22 : 28} min={0} max={1} step={0.01} value={effectAt(effect)} format={(at) => EFFECT_ITEMS[effect].format(effectFromSlider(effect, at, effectSteps))}
+              onChange={(at) => slideEffect(effect, at)} onCommit={hearGiven}
+            />
+          )}
+        </Row>
         <Label>
-          {isDrums ? 'Click to add or remove a hit. Shift+click makes it soft.' : `Click: add or remove. Drag: longer, higher, lower.${compact ? '' : ' Shift+click makes a note soft.'}`}
+          {effect ? `Click a ${isDrums ? 'hit' : 'note'} to give it this effect, again to take it away.${compact ? '' : ` None: back to ${isDrums ? 'hits' : 'notes'}.`}`
+            : isDrums ? 'Click to add or remove a hit. Shift+click makes it soft.' : `Click: add or remove. Drag: longer, higher, lower.${compact ? '' : ' Shift+click makes a note soft.'}`}
         </Label>
         <Label>{TIMELINE_HINT}</Label>
       </Below>

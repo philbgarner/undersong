@@ -490,7 +490,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onPlay={live.playing ? bench.stop : bench.play} transport={bench.transport}
       onSave={() => bench.saveLoop(edited.id)}
       onDone={() => bench.edit(null)}
-      onTry={bench.tryNotes}
+      onTry={bench.tryNotes} onTryNote={(pattern, note) => bench.tryNote(pattern, note, bench.bench)}
       sounds={stems.filter(({ id }) => id !== edited.id).map((stem) => ({ id: stem.id, name: stemLabel(stem) }))} onLoad={bench.loadSource} startWithTone={withTone}
     />
   )

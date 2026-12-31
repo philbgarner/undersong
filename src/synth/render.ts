@@ -3,9 +3,10 @@ import { DEFAULT_ECHO, DEFAULT_REVERB, type Stereo } from '../effects/effects.ts
 import { barSeconds, beatSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
 import { loopEcho, loopReverb } from './composition.ts'
+import { chordAbove } from './chords.ts'
 import { patternSeconds, patternSteps, validatePattern } from './pattern.ts'
 import { readTable, toneTable } from './tone.ts'
-import type { Instrument, Pattern, Wave } from './types.ts'
+import type { Instrument, Note, Pattern, Wave } from './types.ts'
 
 /** Slow changes are worked out once per so many samples. */
 const BLOCK = 16
@@ -16,6 +17,12 @@ const WIDTH = 0.7
 /** Of the overtones that make a sound metallic, next to its pitch. */
 const METAL_RATIO = 3.53
 const METAL_DEPTH = 0.9
+/** How fast the vibrato of a note is, per second. */
+const VIBRATO_RATE = 6
+/** A note that is cut off fades this long, so that it doesn't click. */
+const CUT_FADE = 0.004
+/** At least this part of a note is left when it begins later. */
+const LEFT_AFTER_DELAY = 0.1
 /** Up to here the volume is left alone. Above it is pressed together, and never gets over 1. */
 const KNEE = 0.7
 
@@ -63,10 +70,23 @@ function noiseSource(seed: number): () => number {
   }
 }
 
+/** What an effect makes of a note, over the seconds since it began. */
+interface Shaping {
+  /** In semitones. */
+  bend?(time: number): number
+  /** The highest that `bend` gets. */
+  highest?: number
+  /** As a factor for the volume. */
+  gain?(time: number): number
+  /** When it is silent, whatever is left of it. */
+  end?: number
+}
+
 /** One note that is held for `held` seconds, with what it sounds like after that. */
-export function renderNote(instrument: Instrument, pitch: number, held: number, sampleRate: number): Stereo {
+export function renderNote(instrument: Instrument, pitch: number, held: number, sampleRate: number, shaping: Shaping = {}): Stereo {
   const { wave, second, noise, metal, attack, decay, sustain, release, resonance } = instrument
-  const length = Math.max(1, Math.ceil((held + release) * sampleRate))
+  const { bend, gain: shape, end = Infinity } = shaping
+  const length = Math.max(1, Math.ceil(Math.min(held + release, end) * sampleRate))
   const left = new Float32Array(length)
   const right = new Float32Array(length)
   const hiss = noiseSource(pitch + 1)
@@ -74,7 +94,7 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
   const { tone } = instrument
   const own = wave === 'own' && tone ? tone : null
   // The second wave can be higher, so what is too high for that one is left out of both.
-  const table = own && toneTable(own, base * (second > 0 ? Math.max(1, 2 ** (instrument.interval / 12)) : 1), sampleRate)
+  const table = own && toneTable(own, base * 2 ** ((shaping.highest ?? 0) / 12) * (second > 0 ? Math.max(1, 2 ** (instrument.interval / 12)) : 1), sampleRate)
   /** A tone of several periods goes through them in one round. */
   const part = own ? 1 / own.cycles : 1
   const apart = second > 0 ? 2 ** (instrument.detune / 2400) : 1
@@ -102,7 +122,7 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
     if (i % BLOCK === 0) {
       const drop = instrument.drop * Math.exp((-FALL * time) / instrument.dropTime)
       const wobble = instrument.wobble * Math.sin(2 * Math.PI * instrument.wobbleRate * time) * Math.min(1, time * 4)
-      bent = 2 ** ((drop + wobble) / 12)
+      bent = 2 ** ((drop + wobble + (bend ? bend(time) : 0)) / 12)
       const open = instrument.cutoff * 2 ** (instrument.sweep * Math.exp((-FALL * time) / instrument.sweepTime))
       g = Math.tan((Math.PI * Math.min(open, sampleRate * 0.45)) / sampleRate)
     }
@@ -119,7 +139,7 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
 
     const over = time - held
     const envelope = over <= 0 ? level(time) : atRelease * (1 - over / release) ** 2
-    const gain = loudness * envelope
+    const gain = loudness * envelope * (shape ? shape(time) : 1) * Math.min(1, (end - time) / CUT_FADE)
 
     // A state-variable low-pass, which stays calm while its cutoff moves.
     const share = 1 / (1 + g * (g + damp))
@@ -139,6 +159,72 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
     right[i] = (lowRight - lowsRight) * gain
   }
   return [left, right]
+}
+
+/** How far the note before is from this one, in semitones. The first of a loop comes after its last. */
+function fromBefore({ notes }: Pattern, { step, pitch }: Note, steps: number): number {
+  const others = notes.filter((note) => note.step !== step && note.step < steps)
+  const earlier = others.filter((note) => note.step < step)
+  const last = Math.max(...(earlier.length > 0 ? earlier : others).map((note) => note.step))
+  // Of a chord, the nearest one.
+  return others.filter((note) => note.step === last).map((note) => note.pitch - pitch).sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? 0
+}
+
+/** One note of a pattern as it sounds in its loop, with its effect. From its step on, at full volume. */
+export function renderPatternNote(pattern: Pattern, note: Note, grid: Grid, sampleRate: number): Stereo {
+  const drum = pattern.drums?.[note.pitch]
+  const instrument = (drum?.instrument ?? pattern.instrument) as Instrument
+  const pitch = drum?.pitch ?? note.pitch
+  const steps = patternSteps(pattern, grid)
+  const beat = beatSeconds(grid)
+  const lasts = (Math.min(note.length, steps - note.step) * beat) / pattern.stepsPerBeat
+  const held = drum ? instrument.attack + instrument.decay : lasts
+  const { kind, amount = 0 } = note.effect ?? {}
+  const render = (shaping?: Shaping, seconds = held) => renderNote(instrument, pitch, seconds, sampleRate, shaping)
+  /** Several sounds, each from its own time on. */
+  const inOrder = (sounds: readonly { at: number; sound: Stereo }[]): Stereo => {
+    const placed = sounds.map(({ at, sound }) => ({ first: Math.round(at * sampleRate), sound }))
+    const side = (s: 0 | 1) => {
+      const out = new Float32Array(Math.max(...placed.map(({ first, sound }) => first + sound[s].length)))
+      for (const { first, sound } of placed) sound[s].forEach((value, i) => (out[first + i] = (out[first + i] as number) + value))
+      return out
+    }
+    return [side(0), side(1)]
+  }
+  switch (kind) {
+    case undefined:
+      return render()
+    case 'slide': {
+      const away = fromBefore(pattern, note, steps)
+      const seconds = Math.min(amount, held)
+      return render({ bend: (time) => away * Math.max(0, 1 - time / seconds), highest: Math.max(0, away) })
+    }
+    case 'arpeggio': {
+      const [third, fifth] = chordAbove(pattern, pitch)
+      const round = [0, third, fifth]
+      return render({ bend: (time) => round[Math.floor(time * amount) % 3] as number, highest: fifth })
+    }
+    case 'vibrato':
+      return render({ bend: (time) => amount * Math.sin(2 * Math.PI * VIBRATO_RATE * time), highest: amount })
+    case 'retrigger': {
+      const apart = beat / amount
+      const count = Math.max(1, Math.ceil(lasts / apart - 1e-6))
+      // Each one ends where the next begins. The last rings on.
+      const again = render({ end: apart }, drum ? held : apart)
+      const last = render({}, drum ? held : lasts - (count - 1) * apart)
+      return inOrder(Array.from({ length: count }, (_, i) => ({ at: i * apart, sound: i === count - 1 ? last : again })))
+    }
+    case 'fade-in':
+      return render({ gain: (time) => Math.min(1, time / (amount * held)) ** 2 })
+    case 'fade-out':
+      return render({ gain: (time) => Math.min(1, Math.max(0, (held - time) / (amount * held))) ** 2, end: held })
+    case 'cut':
+      return render({ end: amount * held })
+    case 'delay': {
+      const late = drum ? amount * beat : Math.min(amount * beat, held * (1 - LEFT_AFTER_DELAY))
+      return inOrder([{ at: late, sound: render({}, drum ? held : held - late) }])
+    }
+  }
 }
 
 function soften(value: number): number {
@@ -162,15 +248,16 @@ export function renderPattern(pattern: Pattern, grid: Grid, sampleRate: number):
   const stepSeconds = barSeconds(grid) / (grid.beatsPerBar * pattern.stepsPerBeat)
 
   const known = new Map<string, Stereo>()
-  for (const { step, length, pitch, volume } of pattern.notes) {
+  for (const note of pattern.notes) {
+    const { step, length, pitch, volume, effect } = note
     if (step >= steps) continue
     const held = Math.min(length, steps - step)
-    const key = `${pitch}/${pattern.drums ? 0 : held}`
+    // Nearly all notes sound like another one, and are made only once. A slide also depends on the note before.
+    const how = effect ? `/${held}/${effect.kind}/${effect.amount}/${effect.kind === 'slide' ? fromBefore(pattern, note, steps) : ''}` : ''
+    const key = `${pitch}/${pattern.drums ? 0 : held}${how}`
     let sound = known.get(key)
     if (!sound) {
-      const drum = pattern.drums?.[pitch]
-      const instrument = (drum?.instrument ?? pattern.instrument) as Instrument
-      sound = renderNote(instrument, drum?.pitch ?? pitch, drum ? instrument.attack + instrument.decay : held * stepSeconds, sampleRate)
+      sound = renderPatternNote(pattern, note, grid, sampleRate)
       known.set(key, sound)
     }
     const [fromLeft, fromRight] = sound

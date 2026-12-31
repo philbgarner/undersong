@@ -13,6 +13,7 @@
    - Low cut and high cut (done): two filters per stem, which compositions use too.
    - A synth in the library and a note grid in the studio (done): its loops are ordinary stems. The presets still need a composer's ear.
    - Chords in the key of a loop, an envelope that can be drawn, and a short piece of any sound as the wave (done).
+   - Effects for single notes, as in a tracker (done). Not yet: a note that plays only in some rounds, or from the middle of a sound.
    - Compositions (done): stems put together bar by bar into one longer loop, which is a stem again. Not yet: a composition in another one.
    - Saving them as ogg (done): measured in Chromium only. Other browsers get WAV if they have no Opus encoder.
 5. **ac-dc-edit:** a music panel there, and the runtime sending its events here. An area trigger there reports `leave` only when a link listens

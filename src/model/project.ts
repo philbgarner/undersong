@@ -2,7 +2,7 @@ import type { Cue, Echo, MixState, Reverb, Rule, Section, Stem } from './types.t
 import { validateComposition, type Composition } from '../synth/composition.ts'
 import { INSTRUMENT_RANGES } from '../synth/presets.ts'
 import { validatePattern } from '../synth/pattern.ts'
-import type { Chords, Drum, Instrument, Note, Pattern, PlacedChord, Tone } from '../synth/types.ts'
+import type { Chords, Drum, Instrument, Note, NoteEffect, Pattern, PlacedChord, Tone } from '../synth/types.ts'
 import { validateCue } from './validate.ts'
 
 export const PROJECT_VERSION = 1
@@ -195,12 +195,19 @@ const readDrum = (from: Fields, where: string): Drum => ({
   instrument: readInstrument(from, 'instrument', where),
 })
 
+// Unknown kinds are refused by validatePattern.
+const readNoteEffect = (from: Fields, key: string, where: string): NoteEffect => {
+  const effect = fields(from[key], `${where}, ${key}`)
+  return { kind: text(effect, 'kind', `${where}, ${key}`) as NoteEffect['kind'], amount: number(effect, 'amount', `${where}, ${key}`) }
+}
+
 const readNote = (from: Fields, where: string): Note => ({
   step: number(from, 'step', where),
   length: number(from, 'length', where),
   pitch: number(from, 'pitch', where),
   volume: number(from, 'volume', where),
   ...(from.chord === true ? { chord: true } : {}),
+  ...optional(from, 'effect', where, readNoteEffect),
 })
 
 // Unknown kinds and styles are refused by validatePattern.

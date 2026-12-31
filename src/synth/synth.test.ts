@@ -4,7 +4,8 @@ import { parseProject, serializeProject } from '../model/project.ts'
 import {
   chordAt, chordName, cutTone, fillChords, progressionsFor, setChord, startChords, toneWave, writeChords,
   createPattern, isInScale, noteAt, patternSeconds, pitchName, PRESETS, putNote, removeNote, renderNote, renderPattern, setBars, setKey,
-  setStepsPerBeat, validatePattern, withPreset, type Note, type Pattern,
+  NOTE_EFFECT_KINDS, NOTE_EFFECTS, renderPatternNote, setNoteEffect, setStepsPerBeat, validatePattern, withPreset, type Note, type NoteEffect,
+  type NoteEffectKind, type Pattern,
 } from './index.ts'
 
 const RATE = 48000
@@ -216,5 +217,122 @@ describe('a tone from a sound', () => {
       const wave = toneWave(cutTone(samples, RATE, { start: 0.5, seconds: 0.03, fit: true }, 'none'))!
       expect(wave.every(Number.isFinite)).toBe(true)
     }
+  })
+})
+
+describe('the effects of notes', () => {
+  // A plain sine, held at one volume.
+  const plain = { ...preset('pluck').sound.instrument!, wave: 'sine' as const, second: 0, noise: 0, metal: 0, attack: 0.001, sustain: 1, release: 0.02, cutoff: 18_000, sweep: 0, drop: 0, wobble: 0, resonance: 0 }
+  const empty: Pattern = { ...createPattern(preset('pluck')), bars: 1, scale: 'minor', instrument: plain }
+  const kit = createPattern(PRESETS.find(({ sound }) => sound.drums)!, { bars: 1 })
+  const sound = (effect: NoteEffect | null, before: Note[] = [], length = 8) => {
+    const pattern = setNoteEffect([...before, note(4, 69, length)].reduce(putNote, empty), 4, 69, effect)
+    return renderPatternNote(pattern, pattern.notes.find(({ step }) => step === 4)!, grid, RATE)[0]
+  }
+  /** The pitch between two times, in hertz. */
+  const pitchIn = (side: Float32Array, from: number, to: number) => {
+    const ups: number[] = []
+    for (let i = Math.round(from * RATE); i < to * RATE; i++) {
+      const [a, b] = [side[i - 1]!, side[i]!]
+      if (a < 0 && b >= 0) ups.push(i - b / (b - a))
+    }
+    return ((ups.length - 1) * RATE) / (ups.at(-1)! - ups[0]!)
+  }
+  const loud = (side: Float32Array, from: number, to: number) => Math.max(...side.subarray(from * RATE, to * RATE).map(Math.abs))
+
+  it('slide: comes from the note before, the nearest of a chord, or the last of the loop', () => {
+    const slide = { kind: 'slide', amount: 0.5 } as const
+    const from = (before: Note[]) => pitchIn(sound(slide, before), 0.002, 0.03)
+    expect(from([note(0, 57)])).toBeLessThan(240)
+    expect(from([note(0, 57), note(0, 67)])).toBeGreaterThan(385)
+    expect(from([note(14, 81)])).toBeGreaterThan(800)
+    expect(from([])).toBeCloseTo(440, -1)
+    expect(pitchIn(sound(slide, [note(0, 57)]), 0.6, 0.9)).toBeCloseTo(440, 0)
+  })
+
+  it('arpeggio: plays the chord on that note in the key', () => {
+    const side = sound({ kind: 'arpeggio', amount: 4 })
+    const heard = [0, 1, 2].map((i) => Math.round(69 + 12 * Math.log2(pitchIn(side, i / 4 + 0.02, (i + 1) / 4 - 0.02) / 440)))
+    expect(heard).toEqual([69, 72, 76])
+  })
+
+  it('vibrato: goes above and below the note', () => {
+    const side = sound({ kind: 'vibrato', amount: 1 })
+    expect(pitchIn(side, 0.03, 0.055)).toBeGreaterThan(455)
+    expect(pitchIn(side, 0.11, 0.14)).toBeLessThan(425)
+  })
+
+  it('retrigger: begins again in time, also as a roll on a drum', () => {
+    const { instrument } = empty
+    const plucked = { ...empty, instrument: { ...instrument!, sustain: 0, decay: 0.05 } }
+    const one = { ...note(0, 69, 4), effect: { kind: 'retrigger', amount: 4 } as const }
+    const [side] = renderPatternNote(putNote(plucked, one), one, grid, RATE)
+    for (const at of [0, 0.125, 0.25, 0.375]) {
+      expect(loud(side, at, at + 0.02)).toBeGreaterThan(0.2)
+      expect(loud(side, at + 0.1, at + 0.12)).toBeLessThan(0.01)
+    }
+    const hit: Note = { ...note(0, 0), effect: { kind: 'retrigger', amount: 8 } }
+    const drums: Pattern = { ...kit, notes: [hit] }
+    const { effect, ...single } = hit
+    const [rolled, once] = [hit, single].map((each) => renderPatternNote(drums, each, grid, RATE)[0])
+    expect(effect).toBeDefined()
+    expect(rolled!.length - once!.length).toBe(Math.round(0.0625 * RATE))
+  })
+
+  it('fades, a cut and a delay change when it is heard', () => {
+    const fadeIn = sound({ kind: 'fade-in', amount: 1 })
+    expect(loud(fadeIn, 0, 0.1)).toBeLessThan(loud(fadeIn, 0.8, 0.9) / 10)
+    const fadeOut = sound({ kind: 'fade-out', amount: 0.5 })
+    expect(loud(fadeOut, 0.4, 0.5)).toBeGreaterThan(loud(fadeOut, 0.85, 0.95) * 5)
+    expect(sound({ kind: 'cut', amount: 0.25 })).toHaveLength(0.25 * RATE)
+    const late = sound({ kind: 'delay', amount: 0.2 })
+    expect(loud(late, 0, 0.099)).toBe(0)
+    expect(loud(late, 0.1, 0.15)).toBeGreaterThan(0.2)
+    expect(late.length).toBeCloseTo(sound(null).length, -1)
+  })
+
+  it('make a loop without clicks, at both ends of their range, however short the note', () => {
+    for (const kind of NOTE_EFFECT_KINDS) {
+      for (const amount of [NOTE_EFFECTS[kind].min, NOTE_EFFECTS[kind].max]) {
+        for (const length of [1, 12]) {
+          const pattern = setNoteEffect([note(0, 57), note(4, 69, length)].reduce(putNote, empty), 4, 69, { kind, amount })
+          expect(validatePattern(pattern)).toEqual([])
+          const [side] = renderPattern(pattern, grid, RATE)
+          expect(side.every(Number.isFinite)).toBe(true)
+          const step = side.reduce((most, value, i) => Math.max(most, Math.abs(value - side.at(i - 1)!)), 0)
+          expect(step, `${kind} ${amount} ${length}`).toBeLessThan(0.1)
+        }
+      }
+    }
+  })
+
+  it('stay with their notes: in another key, on another grid, in more bars, and in chords', () => {
+    const effect = { kind: 'cut', amount: 0.5 } as const
+    const pattern = setNoteEffect(putNote(empty, note(4, 69, 4)), 4, 69, effect)
+    const kept = (one: Pattern) => one.notes.filter((each) => each.effect).map(({ step, pitch }) => [step, pitch])
+    expect(kept(setKey(pattern, 11, 'major'))).toEqual([[4, 71]])
+    expect(kept(setStepsPerBeat(pattern, 8))).toEqual([[8, 69]])
+    expect(kept(setBars(pattern, 2, grid))).toEqual([[4, 69], [20, 69]])
+    expect(setNoteEffect(pattern, 4, 69, null).notes).toEqual([note(4, 69, 4)])
+    const chord = setChord(empty, startChords(57), { step: 0, length: 16 }, { degree: 0, kind: 'triad' })
+    const top = chord.notes.at(-1)!
+    const moved = setKey(setNoteEffect(chord, 0, top.pitch, effect), 11, 'minor')
+    expect(kept(moved)).toEqual([[0, moved.notes.at(-1)!.pitch]])
+  })
+
+  it('are refused when they are out of range, unknown, or not for drums', () => {
+    const problems = (effect: NoteEffect, base = empty) => validatePattern({ ...base, notes: [{ ...note(0, 1), effect }] })
+    expect(problems({ kind: 'slide', amount: 9 })).toHaveLength(1)
+    expect(problems({ kind: 'slide', amount: NaN })).toHaveLength(1)
+    expect(problems({ kind: 'retrigger', amount: 2.5 })).toHaveLength(1)
+    expect(problems({ kind: 'toString' as NoteEffectKind, amount: 1 })).toHaveLength(1)
+    expect(problems({ kind: 'arpeggio', amount: 16 }, kit)).toHaveLength(1)
+    expect(problems({ kind: 'cut', amount: 0.5 }, kit)).toEqual([])
+  })
+
+  it('are saved', () => {
+    const pattern = setNoteEffect(putNote(empty, note(4, 69, 4)), 4, 69, { kind: 'slide', amount: 0.3 })
+    const project = parseProject(serializeProject({ assets: [{ id: 'a', file: 'a.ogg', pattern }], cues: [] }))
+    expect(project.assets[0]!.pattern!.notes).toEqual(pattern.notes)
   })
 })
