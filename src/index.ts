@@ -20,5 +20,6 @@ export {
 export {
   parseProject, PROJECT_VERSION, serializeProject, uniqueFileName, validateProject, type Asset, type Project, type SoundSource,
 } from './model/project.ts'
+export { loopSecondsOf } from './files/loopMark.ts'
 export { packProject, PROJECT_EXTENSION, SETTINGS_EXTENSION, unpackProject, unpackSources } from './files/projectFile.ts'
 export { DEFAULT_ECHO, DEFAULT_REVERB, ROOMS, type Room, type FilterKind, type Filters, type Stereo } from './effects/effects.ts'

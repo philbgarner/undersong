@@ -62,20 +62,24 @@ function idHeader(channels: number, skip: number): Uint8Array {
   return bytes
 }
 
-function tagsHeader(): Uint8Array {
-  const vendor = new TextEncoder().encode('undersong')
-  const bytes = new Uint8Array(8 + 4 + vendor.length + 4)
-  bytes.set(new TextEncoder().encode('OpusTags'))
-  new DataView(bytes.buffer).setUint32(8, vendor.length, true)
-  bytes.set(vendor, 12)
-  return bytes
+/** Where the loop is goes in as many game engines read it. */
+function tagsHeader(loop: number): Uint8Array {
+  const text = (value: string) => new TextEncoder().encode(value)
+  const count = (value: number) => {
+    const bytes = new Uint8Array(4)
+    new DataView(bytes.buffer).setUint32(0, value, true)
+    return bytes
+  }
+  const counted = (value: string) => [count(text(value).length), text(value)]
+  const parts = [text('OpusTags'), ...counted('undersong'), count(2), ...counted('LOOPSTART=0'), ...counted(`LOOPLENGTH=${loop}`)]
+  return Uint8Array.from(parts.flatMap((part) => [...part]))
 }
 
-/** An ogg file of Opus packets of 20 ms. It plays `frames` of them, after the first `skip`. */
-export function oggOpus(packets: readonly Uint8Array[], channels: number, skip: number, frames: number): Blob {
+/** An ogg file of Opus packets of 20 ms. It plays `frames` samples, after the first `skip`. The first `loop` of them are its loop. */
+export function oggOpus(packets: readonly Uint8Array[], channels: number, skip: number, frames: number, loop = frames): Blob {
   const needed = Math.ceil((skip + frames) / PACKET_FRAMES)
   if (packets.length < needed) throw new Error('The encoder gave too little audio')
-  const pages = [page([idHeader(channels, skip)], 0, 0, FIRST), page([tagsHeader()], 1, 0, 0)]
+  const pages = [page([idHeader(channels, skip)], 0, 0, FIRST), page([tagsHeader(loop)], 1, 0, 0)]
   for (let from = 0; from < needed; from += PACKETS_PER_PAGE) {
     const to = Math.min(needed, from + PACKETS_PER_PAGE)
     const isLast = to === needed
@@ -98,8 +102,11 @@ export async function canEncodeOgg(channels = 2): Promise<boolean> {
   }
 }
 
-/** Encodes a loop, one array per channel, at OPUS_RATE. The file repeats without a seam. */
-export async function encodeLoop(channels: readonly Float32Array[]): Promise<Blob> {
+/**
+ * Encodes a loop, one array per channel, at OPUS_RATE. The file repeats without a seam. With fewer `loopFrames` than it
+ * has, the rest is the tail of the loop, and the file says so.
+ */
+export async function encodeLoop(channels: readonly Float32Array[], loopFrames = channels[0]?.length ?? 0): Promise<Blob> {
   const frames = channels[0]?.length ?? 0
   if (frames === 0 || channels.length > 2 || channels.some(({ length }) => length !== frames)) {
     throw new Error('A loop needs one or two channels of the same length')
@@ -124,8 +131,8 @@ export async function encodeLoop(channels: readonly Float32Array[]): Promise<Blo
       const data = new Float32Array(count * channels.length)
       channels.forEach((channel, c) => {
         for (let i = 0; i < count; i++) {
-          const at = (((from + i - RUN_IN) % frames) + frames) % frames
-          data[c * count + i] = channel[at] as number
+          const at = from + i - RUN_IN
+          data[c * count + i] = (loopFrames >= frames ? channel[((at % frames) + frames) % frames] : channel[at]) ?? 0
         }
       })
       const audio = new AudioData({
@@ -141,5 +148,5 @@ export async function encodeLoop(channels: readonly Float32Array[]): Promise<Blo
   } finally {
     if (encoder.state !== 'closed') encoder.close()
   }
-  return oggOpus(packets, channels.length, RUN_IN + LOOKAHEAD, frames)
+  return oggOpus(packets, channels.length, RUN_IN + LOOKAHEAD, frames, Math.min(loopFrames, frames))
 }

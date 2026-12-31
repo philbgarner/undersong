@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { tailRing } from '../effects/tail.ts'
 import type { Stereo } from '../effects/effects.ts'
 import { parseProject, serializeProject } from '../model/project.ts'
 import {
   chordAt, chordName, cutTone, fillChords, progressionsFor, setChord, startChords, toneWave, writeChords,
   createPattern, isInScale, noteAt, patternSeconds, pitchName, PRESETS, putNote, removeNote, renderNote, renderPattern, setBars, setKey,
   NOTE_EFFECT_KINDS, NOTE_EFFECTS, renderPatternNote, setNoteEffect, setStepsPerBeat, validatePattern, withPreset, type Note, type NoteEffect,
-  type NoteEffectKind, type Pattern, renderRounds, setDrumSend, wavFile
+  type NoteEffectKind, type Pattern, renderRounds, renderWithTail, setDrumSend, wavFile
 } from './index.ts'
 
 const RATE = 48000
@@ -349,6 +350,19 @@ describe('the first time around', () => {
     expect(loud(first[0], 0, 400)).toBe(0)
     // From the note on, they are the same.
     expect(loud(first[0].map((one, i) => one - loop[0][i]!), 15000, 16000)).toBeLessThan(1e-6)
+  })
+
+  it('is in a file with what rings on after it, which makes the loop again', () => {
+    const quiet = { ...bass, instrument: { ...bass.instrument!, volume: 0.1 }, echo: { amount: 0.5, beats: 1, repeat: 0.5 }, reverb: { amount: 0.5, seconds: 1, size: 1, tone: 0.7 } }
+    const pattern = putNote(quiet, { step: 14, length: 2, pitch: 45, volume: 1 })
+    const { loop, first } = renderRounds(pattern, at, RATE)
+    const file = renderWithTail(pattern, at, RATE)
+    expect(file[0].length).toBeGreaterThan(20000)
+    const ring = tailRing(file, 16000)!
+    for (const side of [0, 1] as const) {
+      expect(loud(first[side].map((one, i) => one - file[side][i]!), 0, 16000)).toBeLessThan(1e-6)
+      expect(loud(loop[side].map((one, i) => one - file[side][i]! - ring[side]![i]!), 0, 16000)).toBeLessThan(2e-3)
+    }
   })
 
   it('has no echo or reverb yet either', () => {

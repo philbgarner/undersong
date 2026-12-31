@@ -1,12 +1,13 @@
 // Turns a pattern into samples. Plain arithmetic, so the same pattern always gives the same loop.
-import { echo, reverb, type Stereo } from '../effects/effects.ts'
+import { echo, echoRepeats, reverb, type Stereo } from '../effects/effects.ts'
+import { withoutSilence } from '../effects/tail.ts'
 import { barSeconds, beatSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
 import { loopEcho, loopReverb } from './arrangement.ts'
 import { chordAbove } from './chords.ts'
 import { patternSeconds, patternSteps, validatePattern } from './pattern.ts'
 import { readTable, toneTable } from './tone.ts'
-import type { Instrument, Note, Pattern, Wave } from './types.ts'
+import type { Drum, Instrument, Note, Pattern, Wave } from './types.ts'
 
 /** Slow changes are worked out once per so many samples. */
 const BLOCK = 16
@@ -267,55 +268,83 @@ function finish({ dry, toEcho, toReverb }: Buses, { echo: repeats, reverb: room 
   return [left as Float32Array, right as Float32Array]
 }
 
-function build(pattern: Pattern, grid: Grid, sampleRate: number, withFirst: boolean): { loop: Stereo; first: Stereo | null } {
+interface Placed {
+  sound: Stereo
+  /** In samples, not always a whole number. */
+  start: number
+  volume: number
+  drum: Drum | undefined
+}
+
+/** Every note of a pattern, and where it goes. */
+function placeNotes(pattern: Pattern, grid: Grid, sampleRate: number): Placed[] {
   const problems = validatePattern(pattern)
   if (problems.length > 0) throw new Error(`The loop can't be made. ${problems.join('. ')}.`)
   const { drums } = pattern
-  const exact = patternSeconds(pattern, grid) * sampleRate
-  const frames = Math.ceil(exact - 1e-3)
   const steps = patternSteps(pattern, grid)
   const stepSeconds = barSeconds(grid) / (grid.beatsPerBar * pattern.stepsPerBeat)
-  const silence = (): Stereo => [new Float32Array(frames), new Float32Array(frames)]
-  const buses = (): Buses => {
-    const dry = silence()
-    return {
-      dry,
-      toEcho: pattern.echo.amount > 0 && drums?.some((drum) => drum.echo !== 1) ? silence() : dry,
-      toReverb: pattern.reverb.amount > 0 && drums?.some((drum) => drum.reverb !== 1) ? silence() : dry,
-    }
-  }
-  const loop = buses()
-  const first = withFirst ? buses() : null
-
   const known = new Map<string, Stereo>()
-  for (const note of pattern.notes) {
+  return pattern.notes.filter(({ step }) => step < steps).map((note) => {
     const { step, length, pitch, volume, effect } = note
-    if (step >= steps) continue
     const held = Math.min(length, steps - step)
     // Nearly all notes sound like another one, and are made only once. A slide also depends on the note before.
     const how = effect ? `/${held}/${effect.kind}/${effect.amount}/${effect.kind === 'slide' ? fromBefore(pattern, note, steps) : ''}` : ''
     const key = `${pitch}/${drums ? 0 : held}${how}`
-    let sound = known.get(key)
-    if (!sound) {
-      sound = renderPatternNote(pattern, note, grid, sampleRate)
-      known.set(key, sound)
-    }
-    const drum = drums?.[pitch]
-    const start = step * stepSeconds * sampleRate
+    const sound = known.get(key) ?? renderPatternNote(pattern, note, grid, sampleRate)
+    known.set(key, sound)
+    return { sound, start: step * stepSeconds * sampleRate, volume, drum: drums?.[pitch] }
+  })
+}
+
+function emptyBuses({ echo: repeats, reverb: room, drums }: Pattern, frames: number): Buses {
+  const silence = (): Stereo => [new Float32Array(frames), new Float32Array(frames)]
+  const dry = silence()
+  return {
+    dry,
+    toEcho: repeats.amount > 0 && drums?.some((drum) => drum.echo !== 1) ? silence() : dry,
+    toReverb: room.amount > 0 && drums?.some((drum) => drum.reverb !== 1) ? silence() : dry,
+  }
+}
+
+function addNote({ dry, toEcho, toReverb }: Buses, { sound, volume, drum }: Placed, at: number, begin: number, count: number) {
+  addPart(dry, at, sound, begin, count, volume)
+  if (toEcho !== dry && drum) addPart(toEcho, at, sound, begin, count, volume * drum.echo)
+  if (toReverb !== dry && drum) addPart(toReverb, at, sound, begin, count, volume * drum.reverb)
+}
+
+function build(pattern: Pattern, grid: Grid, sampleRate: number, withFirst: boolean): { loop: Stereo; first: Stereo | null } {
+  const notes = placeNotes(pattern, grid, sampleRate)
+  const exact = patternSeconds(pattern, grid) * sampleRate
+  const frames = Math.ceil(exact - 1e-3)
+  const loop = emptyBuses(pattern, frames)
+  const first = withFirst ? emptyBuses(pattern, frames) : null
+  for (const note of notes) {
+    const { sound, start } = note
     for (let from = 0, round = 0; from < sound[0].length; round++) {
       // Every round starts where the loop does, which is not always on a whole sample.
       const at = round === 0 ? Math.round(start) : 0
       const begin = round === 0 ? 0 : Math.round(round * exact - start)
       const count = Math.min(frames - at, sound[0].length - begin)
-      for (const { dry, toEcho, toReverb } of first && round === 0 ? [loop, first] : [loop]) {
-        addPart(dry, at, sound, begin, count, volume)
-        if (toEcho !== dry && drum) addPart(toEcho, at, sound, begin, count, volume * drum.echo)
-        if (toReverb !== dry && drum) addPart(toReverb, at, sound, begin, count, volume * drum.reverb)
-      }
+      for (const buses of first && round === 0 ? [loop, first] : [loop]) addNote(buses, note, at, begin, count)
       from = Math.round((round + 1) * exact - start)
     }
   }
   return { loop: finish(loop, pattern, grid, sampleRate, true), first: first && finish(first, pattern, grid, sampleRate, false) }
+}
+
+/**
+ * A pattern played once, in two channels, with all that rings on after its last bar. For a file: a player that knows how many bars
+ * the loop has, as a stem's `bars` tells the engine, repeats it without a seam and starts it without the tail.
+ */
+export function renderWithTail(pattern: Pattern, grid: Grid, sampleRate: number): Stereo {
+  const notes = placeNotes(pattern, grid, sampleRate)
+  const { echo: repeats, reverb: room } = pattern
+  const frames = Math.ceil(patternSeconds(pattern, grid) * sampleRate - 1e-3)
+  const dry = notes.reduce((end, { sound, start }) => Math.max(end, Math.round(start) + sound[0].length), frames)
+  const wet = Math.max(repeats.amount > 0 ? repeats.beats * beatSeconds(grid) * echoRepeats(repeats.repeat) : 0, room.amount > 0 ? room.seconds : 0)
+  const buses = emptyBuses(pattern, dry + Math.ceil(wet * sampleRate))
+  for (const note of notes) addNote(buses, note, Math.round(note.start), 0, note.sound[0].length)
+  return withoutSilence(finish(buses, pattern, grid, sampleRate, false), frames)
 }
 
 /**

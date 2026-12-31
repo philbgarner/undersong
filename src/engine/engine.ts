@@ -1,4 +1,5 @@
 import { activeFilters, echoDamping, echoRepeats, FILTER_Q, reverbImpulse, type FilterKind, type Room, type Stereo } from '../effects/effects.ts'
+import { tailRing } from '../effects/tail.ts'
 import { barGate, concerns, playedStems, resolvePlayed, ringBars, type PlayedStem } from '../model/arrangement.ts'
 import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, resolveSection, type Direction } from '../model/director.ts'
 import type { Cue, Echo, Reverb, Rule, Stem } from '../model/types.ts'
@@ -109,6 +110,7 @@ export interface Engine {
   /**
    * Gives it the audio of an asset, instead of what it had. Can be done while playing. `first` is the same loop as it sounds the
    * first time around, when nothing rings on into it from its own end: it is heard wherever the end of the loop wasn't played just before.
+   * Without it, that is what the audio has after the bars of its stem.
    */
   setAudio(assetId: string, input: AudioInput, first?: AudioBuffer): Promise<AudioInfo>
   removeAudio(assetId: string): void
@@ -158,6 +160,10 @@ interface Loaded {
   buffer: AudioBuffer
   /** What rings on from its end, to be added to that. */
   ring: AudioBuffer | null
+  /** They were given apart, so the buffer is exactly one round. Otherwise its tail comes after the loop. */
+  isApart: boolean
+  /** The tail as it was taken off last, for a loop of this many seconds. */
+  cut?: { seconds: number; ring: AudioBuffer | null }
 }
 
 /** Everything a voice plays, worked out before it is known when. */
@@ -429,7 +435,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return cut
   }
 
-  const barsKey = ({ track }: PlayedStem) => (track && track.bars.length < track.of ? JSON.stringify([track.bars, track.of]) : '')
+  const barsKey = ({ track, bars }: PlayedStem) => JSON.stringify([bars ?? 0, track && track.bars.length < track.of ? [track.bars, track.of] : 0])
 
   /** A loop that is 1 in some of its bars and 0 in the others. */
   function gateFor(playing: Cue, bars: readonly number[], of: number): Round {
@@ -460,12 +466,26 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return { bars: all.filter((bar) => bars.includes(bar % period) && !(bar >= start && bar < Math.min(start + own, whole + period))), of }
   }
 
+  /** What rings on from the end of a loop of this many seconds. */
+  function ringOf(loaded: Loaded, seconds: number): AudioBuffer | null {
+    if (loaded.isApart) return loaded.ring
+    // A tempo that changes makes the loop longer or shorter.
+    if (loaded.cut?.seconds === seconds) return loaded.cut.ring
+    const { buffer } = loaded
+    const rings = tailRing(Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel)), seconds * buffer.sampleRate)
+    const ring = rings && context.createBuffer(rings.length, (rings[0] as Float32Array).length, buffer.sampleRate)
+    rings?.forEach((data, channel) => ring?.copyToChannel(data as Float32Array<ArrayBuffer>, channel))
+    loaded.cut = { seconds, ring }
+    return ring
+  }
+
   function prepareSound(playing: Cue, stem: PlayedStem): Sound | null {
     const loaded = audio.get(stem.assetId)
     if (!loaded) return null
     const beat = beatSeconds(playing)
     const { track } = stem
-    const { seconds: own, bars } = fitLength(playing, loaded.buffer.duration)
+    const { seconds: own, bars, hasTail } = fitLength(playing, loaded.buffer.duration, loaded.isApart ? undefined : stem.bars)
+    const tail = loaded.isApart || hasTail ? ringOf(loaded, own) : null
     // An arrangement starts its stems anew each time around. For one that fits into it, that is the same as going on.
     const isOdd = track !== undefined && track.of % bars !== 0
     const whole = isOdd ? track.of * barSeconds(playing) : own
@@ -473,14 +493,14 @@ export function createEngine(options: EngineOptions = {}): Engine {
     const fit = (buffer: AudioBuffer): Round => ({
       buffer: range || isOdd ? cutRange(buffer, own, range ? range.from * beat : 0, seconds, whole) : atLeast(buffer, seconds), seconds,
     })
-    const rings = loaded.ring ? ringing(playing, stem, bars) : { bars: [], of: 1 }
+    const rings = tail ? ringing(playing, stem, bars) : { bars: [], of: 1 }
     return {
       own,
       whole,
       loop: fit(loaded.buffer),
       gate: track && track.bars.length < track.of ? gateFor(playing, track.bars, track.of) : null,
-      ring: loaded.ring && rings.bars.length > 0
-        ? { loop: fit(loaded.ring), gate: rings.bars.length < rings.of ? gateFor(playing, rings.bars, rings.of) : null }
+      ring: tail && rings.bars.length > 0
+        ? { loop: fit(tail), gate: rings.bars.length < rings.of ? gateFor(playing, rings.bars, rings.of) : null }
         : null,
     }
   }
@@ -842,7 +862,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
       for (const value of rest) most = Math.max(most, Math.abs(value))
       ring.copyToChannel(rest, channel)
     }
-    return most < RING_LEAST ? { buffer: loop, ring: null } : { buffer: first, ring }
+    return most < RING_LEAST ? { buffer: loop, ring: null, isApart: true } : { buffer: first, ring, isApart: true }
   }
 
   async function decode(input: AudioInput): Promise<AudioBuffer> {
@@ -865,7 +885,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
     async setAudio(assetId, input, first) {
       const version = bumpVersion(assetId)
       const buffer = await decode(input)
-      const loaded = first ? apart(buffer, first) : { buffer, ring: null }
+      const loaded = first ? apart(buffer, first) : { buffer, ring: null, isApart: false }
       if (!disposed && versions.get(assetId) === version) {
         for (const part of allParts()) {
           for (const [id, voice] of part.voices) if (voice.assetId === assetId) stopVoice(part, id)

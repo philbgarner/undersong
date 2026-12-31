@@ -34,6 +34,11 @@ export interface Stem {
   name: string
   /** Which audio it plays. The host gives the audio itself to the engine, under this id. Left out for an arrangement. */
   assetId?: string
+  /**
+   * How many bars its loop has. What the audio has after them is its tail, which rings on over the start of the loop, but only where
+   * that was played just before. Left out: worked out from the length, as fitLength does.
+   */
+  bars?: number
   /** The stems it plays, instead of audio of its own. Its volume, filters and effects work on all of them. */
   arrangement?: Arrangement
   /** Its volume whenever it is heard, on top of what the state asks for. 1 is as recorded. */

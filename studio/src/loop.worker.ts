@@ -1,13 +1,13 @@
 // Works out the sound of loops and arrangements, so that the screen doesn't stop meanwhile.
-import { mixArrangement, renderRounds } from '../../src/synth/index.ts'
+import { mixArrangement, renderRounds, renderWithTail } from '../../src/synth/index.ts'
 import type { Answer, Job, Made, Question } from './renderLoop.ts'
 
 const worker = self as unknown as Worker
 
 const make = (job: Job): Made =>
   job.kind === 'pattern'
-    ? renderRounds(job.pattern, job.grid, job.sampleRate)
-    : { loop: mixArrangement(job.arrangement, job.grid, job.sampleRate, job.ingredients) }
+    ? job.tail ? { loop: renderWithTail(job.pattern, job.grid, job.sampleRate) } : renderRounds(job.pattern, job.grid, job.sampleRate)
+    : { loop: mixArrangement(job.arrangement, job.grid, job.sampleRate, job.ingredients, { tail: job.tail === true }) }
 
 worker.onmessage = ({ data }: MessageEvent<Question>) => {
   const { id } = data

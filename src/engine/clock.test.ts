@@ -28,9 +28,16 @@ it('tells the position', () => {
 })
 
 it('fits audio to whole bars', () => {
-  expect(fitLength(grid, 64)).toEqual({ bars: 32, seconds: 64, offBy: 0 })
+  expect(fitLength(grid, 64)).toEqual({ bars: 32, seconds: 64, offBy: 0, hasTail: false })
   expect(fitLength(grid, 0.1).bars).toBe(1)
   expect(fitLength(grid, 7.9).offBy).toBeCloseTo(-0.1)
+  // What comes after whole bars is a tail, but not a few samples too many.
+  expect(fitLength(grid, 9.2)).toMatchObject({ bars: 4, hasTail: true })
+  expect(fitLength(grid, 8.01)).toMatchObject({ bars: 4, hasTail: false })
+  // The tail is longer than a bar here.
+  expect(fitLength(grid, 10.6)).toMatchObject({ bars: 4, hasTail: true })
+  expect(fitLength(grid, 10)).toMatchObject({ bars: 5, hasTail: false })
+  expect(fitLength(grid, 13, 4)).toMatchObject({ bars: 4, seconds: 8, hasTail: true })
 })
 
 it('guesses the BPM from the lengths', () => {

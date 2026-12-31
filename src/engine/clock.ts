@@ -51,19 +51,34 @@ export function positionAt(grid: Grid & { bars: number }, start: number, time: n
 }
 
 export interface Fit {
-  /** The whole bars nearest to the length, at least 1. */
+  /** At least 1. */
   bars: number
   /** The exact length of those. */
   seconds: number
-  /** How much longer (or, below 0, shorter) the audio is. Far from 0, the BPM is probably wrong. */
+  /** How much longer (or, below 0, shorter) the audio is. */
   offBy: number
+  /** What is after the bars is more than a few samples too many: it is the tail of the loop. */
+  hasTail: boolean
 }
 
-/** The loop length for audio of `duration` seconds. */
-export function fitLength(grid: Grid, duration: number): Fit {
+/** Files are often some milliseconds off. */
+const FIT_SLACK = 0.02
+/** Audio that lacks no more than this part of a bar was cut a little early. */
+const CUT_EARLY = 0.25
+
+/**
+ * The loop length for audio of `duration` seconds. Audio that isn't a whole number of bars is taken for a loop with its tail after
+ * it, or, where little is missing, for one that was cut too early. A tail can be longer than a bar, so of more than 4 bars with one,
+ * the loop has 4, 8, 12 and so on, as nearly all music does. Give `bars` if that is known.
+ */
+export function fitLength(grid: Grid, duration: number, bars?: number): Fit {
   const bar = barSeconds(grid)
-  const bars = Math.max(1, Math.round(duration / bar))
-  return { bars, seconds: bars * bar, offBy: duration - bars * bar }
+  const isNear = Math.abs(duration - Math.round(duration / bar) * bar) <= FIT_SLACK
+  const whole = Math.floor(duration / bar)
+  const isEarly = Math.floor(duration / bar + CUT_EARLY) > whole
+  const own = bars ?? Math.max(1, isNear || isEarly ? Math.round(duration / bar) : whole > 4 ? whole - (whole % 4) : whole)
+  const offBy = duration - own * bar
+  return { bars: own, seconds: own * bar, offBy, hasTail: offBy > (bars === undefined ? FIT_SLACK : 0) }
 }
 
 export interface GridGuess {
@@ -72,8 +87,6 @@ export interface GridGuess {
   bars: number
 }
 
-/** Further from whole bars than this, a BPM doesn't fit. In seconds: files are often some milliseconds off. */
-const GUESS_SLACK = 0.02
 /** Where most music is. */
 const USUAL_BPM = { from: 70, to: 180, middle: 120 }
 
@@ -90,11 +103,11 @@ export function guessGrids(durations: readonly number[], beatsPerBar: number): G
     const exact = minuteBeats(bars)
     // A whole BPM if the length allows it, as most music has one.
     const whole = Math.round(exact)
-    const isWhole = whole > 0 && Math.abs(fitLength({ bpm: whole, beatsPerBar }, longest).offBy) <= GUESS_SLACK
+    const isWhole = whole > 0 && Math.abs(fitLength({ bpm: whole, beatsPerBar }, longest).offBy) <= FIT_SLACK
     const bpm = isWhole ? whole : Math.round(exact * 100) / 100
     if (bpm < BPM_MIN || bpm > BPM_MAX) continue
     const fits = durations.map((duration) => fitLength({ bpm, beatsPerBar }, duration))
-    if (fits.some(({ offBy }) => Math.abs(offBy) > GUESS_SLACK)) continue
+    if (fits.some(({ offBy }) => Math.abs(offBy) > FIT_SLACK)) continue
     const odd = fits.filter((fit) => !Number.isInteger(Math.log2(fit.bars))).length / fits.length
     const unusual = bpm < USUAL_BPM.from || bpm > USUAL_BPM.to ? 3 : 0
     const doubt = odd * 2 + unusual + (isWhole ? 0 : 1) + Math.abs(Math.log2(bpm / USUAL_BPM.middle))

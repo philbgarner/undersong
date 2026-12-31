@@ -1,7 +1,7 @@
 // The sound of what is made here. Loops: worked out when something they are made of changes, and written to a file when one
 // is asked for. Arrangements: the engine plays them live, so they are mixed only for a file.
 import type { Engine, Stereo } from '../../src/index.ts'
-import { canEncodeOgg, encodeLoop, OPUS_RATE, wavFile, type Arrangement, type Ingredient, type Pattern } from '../../src/synth/index.ts'
+import { canEncodeOgg, encodeLoop, OPUS_RATE, patternSeconds, wavFile, type Arrangement, type Ingredient, type Pattern } from '../../src/synth/index.ts'
 import { isMade, type Bench, type BenchStem } from './bench.ts'
 import { render, type Made } from './renderLoop.ts'
 
@@ -10,7 +10,10 @@ interface Version {
   parts: readonly unknown[]
   /** Only for a file: the engine has no use for it. */
   isMix?: boolean
-  make(): Promise<Made>
+  /** With `tail` it is played once, for a file. */
+  make(tail?: boolean): Promise<Made>
+  /** How long its loop is, in seconds. */
+  seconds: number
 }
 
 /** What a sound can be saved as. */
@@ -28,10 +31,13 @@ export interface Loops {
    */
   opened(bench: Bench, id: string, file: string): void
   forget(id: string): void
-  /** Writes the files of these stems into `sources`, where they are missing. */
+  /** Writes the files of these stems into `sources`, where they are missing. Their tails come after the last bar. */
   writeFiles(ids: readonly string[]): Promise<void>
-  /** One of them as a file by itself, with the end of its name. */
-  fileOf(id: string, format: FileFormat): Promise<{ file: Blob; ending: string }>
+  /**
+   * One of them as a file by itself, with the end of its name. `isWrapped`: what rings on is mixed into its start, for a player that
+   * only repeats the file. Otherwise it comes after the last bar.
+   */
+  fileOf(id: string, format: FileFormat, isWrapped: boolean): Promise<{ file: Blob; ending: string }>
   /** The end of each file's name, by id. */
   readonly endings: ReadonlyMap<string, string>
 }
@@ -60,8 +66,8 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
   }
 
   /** The sound of a stem for an arrangement. */
-  async function soundOf({ id, pattern }: BenchStem): Promise<Pick<Ingredient, 'channels' | 'first'>> {
-    if (!pattern) return { channels: await decodeFile(id) }
+  async function soundOf({ id, pattern, bars }: BenchStem): Promise<Pick<Ingredient, 'channels' | 'first' | 'bars'>> {
+    if (!pattern) return { channels: await decodeFile(id), ...(bars === undefined ? {} : { bars }) }
     const parts = ({ loop, first }: Made) => ({ channels: loop, ...(first ? { first } : {}) })
     await running.get(id)
     const known = sounds.get(id)
@@ -75,18 +81,20 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
 
   const patternVersion = ({ bpm, beatsPerBar }: Bench, pattern: Pattern): Version => ({
     parts: [pattern, bpm, beatsPerBar],
-    make: () => render({ kind: 'pattern', pattern, grid: { bpm, beatsPerBar }, sampleRate: OPUS_RATE }),
+    seconds: patternSeconds(pattern, { bpm, beatsPerBar }),
+    make: (tail = false) => render({ kind: 'pattern', tail, pattern, grid: { bpm, beatsPerBar }, sampleRate: OPUS_RATE }),
   })
 
   function arrangementVersion({ bpm, beatsPerBar, stems }: Bench, arrangement: Arrangement): Version {
     const used = arrangement.tracks.flatMap(({ stem, bars }) => (bars.length > 0 ? stems.filter(({ id }) => id === stem) : []))
     return {
       isMix: true,
+      seconds: patternSeconds(arrangement, { bpm, beatsPerBar }),
       parts: [
         arrangement, bpm, beatsPerBar,
-        ...used.flatMap((stem) => [stem.id, stem.pattern, stem.echo, stem.reverb, stem.lowCut, stem.highCut]),
+        ...used.flatMap((stem) => [stem.id, stem.pattern, stem.echo, stem.reverb, stem.lowCut, stem.highCut, stem.bars]),
       ],
-      async make() {
+      async make(tail = false) {
         const ingredients = await Promise.all(
           used.map(async (stem): Promise<[string, Ingredient]> => {
             const { lowCut, highCut } = stem
@@ -95,7 +103,7 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
           }),
         )
         return render({
-          kind: 'arrangement', arrangement, ingredients: new Map(ingredients), grid: { bpm, beatsPerBar }, sampleRate: OPUS_RATE,
+          kind: 'arrangement', tail, arrangement, ingredients: new Map(ingredients), grid: { bpm, beatsPerBar }, sampleRate: OPUS_RATE,
         })
       },
     }
@@ -106,6 +114,9 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
     sound.forEach((side, channel) => buffer.getChannelData(channel).set(side))
     return buffer
   }
+
+  /** In samples, as it is rendered. */
+  const framesOf = ({ seconds }: Version) => Math.ceil(seconds * OPUS_RATE - 1e-3)
 
   const versionOf = (bench: Bench, { pattern, arrangement }: BenchStem) =>
     pattern ? patternVersion(bench, pattern) : arrangement ? arrangementVersion(bench, arrangement) : null
@@ -161,26 +172,27 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
       endings.set(id, /\.\w+$/.exec(file)?.[0] ?? '')
     },
 
-    async fileOf(id, format) {
+    async fileOf(id, format, isWrapped) {
       await start(id)
-      const sound = sounds.get(id)
-      if (!sound) throw new Error('It has no sound yet')
-      if (format === 'ogg' && (await canEncodeOgg())) return { file: await encodeLoop(sound.loop), ending: '.ogg' }
-      return { file: wavFile(sound.loop, OPUS_RATE, format === 'wav24' ? 24 : 16), ending: '.wav' }
+      const version = made.get(id)
+      const sound = isWrapped ? sounds.get(id) : await version?.make(true)
+      if (!sound || !version) throw new Error('It has no sound yet')
+      if (format === 'ogg' && (await canEncodeOgg())) return { file: await encodeLoop(sound.loop, framesOf(version)), ending: '.ogg' }
+      return { file: wavFile(sound.loop, OPUS_RATE, format === 'wav24' ? 24 : 16, framesOf(version)), ending: '.wav' }
     },
 
     async writeFiles(ids) {
       const isOgg = await canEncodeOgg()
       for (const id of ids) {
         await start(id)
-        const sound = sounds.get(id)
-        if (sources.has(id) || !sound) continue
-        const file = isOgg ? await encodeLoop(sound.loop) : wavFile(sound.loop, OPUS_RATE)
-        // Not when it has changed while this was written.
-        if (sounds.get(id) !== sound) throw new Error('The loop changed while it was being saved. Try again')
-        sources.set(id, file)
         const version = made.get(id)
-        if (version) written.set(id, version)
+        if (sources.has(id) || !version) continue
+        const sound = await version.make(true)
+        const file = isOgg ? await encodeLoop(sound.loop, framesOf(version)) : wavFile(sound.loop, OPUS_RATE, 16, framesOf(version))
+        // Not when it has changed while this was written.
+        if (made.get(id) !== version || !isSame(version, wanted.get(id))) throw new Error('The loop changed while it was being saved. Try again')
+        sources.set(id, file)
+        written.set(id, version)
         endings.set(id, isOgg ? '.ogg' : '.wav')
       }
     },

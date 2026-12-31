@@ -101,12 +101,12 @@ cue = addStem(cue, {
 `undersong/synth` turns notes into a loop. It is an entry of its own, as a game that only plays music doesn't need it.
 
 ```ts
-import { createPattern, encodeLoop, OPUS_RATE, PRESETS, putNote, renderPattern } from 'undersong/synth'
+import { createPattern, encodeLoop, OPUS_RATE, PRESETS, putNote, renderWithTail } from 'undersong/synth'
 
 let pattern = createPattern(PRESETS.find(({ id }) => id === 'pluck'), { bars: 2 })
 pattern = putNote(pattern, { step: 0, length: 4, pitch: 69, volume: 1 })   // a MIDI note number; 4 steps are a beat
-const sound = renderPattern(pattern, { bpm: 120, beatsPerBar: 4 }, OPUS_RATE) // two channels of samples
-const file = await encodeLoop(sound)                                        // an ogg file
+const sound = renderWithTail(pattern, { bpm: 120, beatsPerBar: 4 }, OPUS_RATE) // two channels of samples
+const file = await encodeLoop(sound, 4 * OPUS_RATE)                          // an ogg file, for a stem with `bars: 2`
 ```
 
 - `setChord` and `fillChords` write chords in the key of the pattern as ordinary notes. Each one is turned so that its voices move little.
@@ -117,9 +117,9 @@ const file = await encodeLoop(sound)                                        // a
 - `setNoteEffect` gives one note what trackers have: a slide, arpeggio, vibrato, retrigger, volume slide, note cut or note delay.
   `NOTE_EFFECTS` has the limits of each.
 - `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.
-- What rings on past the end is at the start of the loop, so it repeats without a seam. The ogg file keeps that, also for the first time around.
-  `renderRounds` gives that `first` round apart. With `engine.setAudio(id, loop, first)`, both as an AudioBuffer, the end of the loop is heard
-  only where it was played just before.
+- `renderPattern` mixes what rings on past the end, its tail, into the start of the loop, for a player that only repeats a file. The engine needs
+  no such mix: for it, `renderWithTail` puts the tail after the last bar, and `encodeLoop(sound, loopFrames)` makes a file that says where
+  the loop ends. `wavFile` can say it too, and `loopSecondsOf` reads it. `mixArrangement` gives a tail with `{ tail: true }`.
 - `setHeard` says in which bars of an arrangement a stem plays. `mixArrangement` makes one loop of it, for a file. That is a fixed mix, with
   every track in it whatever its states, and it is turned down where it would be too loud.
 - `encodeLoop` uses the browser's own Opus encoder. Where `canEncodeOgg()` says no, there is `wavFile`, with 16 or 24 bits.
@@ -152,7 +152,10 @@ engine.setCue(settings.cues[0])
 
 ## Audio
 
-- Stems are looped over whole bars, so their length should be a whole number of bars. A few milliseconds more or less are put right.
+- Stems are looped over whole bars. A few milliseconds more or less in a file are put right.
+- A file can have a tail after its last bar, such as reverb. It is heard over the start of the loop, but only where the loop was played just
+  before. `bars` of a stem says how long the loop is. Without it, that is worked out: 4 bars and a half are 4 bars with a tail.
+  More than 4 bars with a tail are taken for 4, 8, 12 and so on.
   `fitLength` tells how far off a file is, and `guessGrids` at which BPMs a set of files fits.
 - Stems may differ in length: a 2-bar loop repeats under a 32-bar one.
 - Audio is kept decoded, at about 21 MB per minute of stereo. A phrase that repeats four times in its file is better cut to one.

@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { createLog } from 'atomic-tui'
 import {
-  beatSeconds, createEngine, DEFAULT_ECHO, DEFAULT_REVERB, fitLength, packProject, PROJECT_EXTENSION, serializeProject, SETTINGS_EXTENSION, uniqueFileName, uniqueId,
+  beatSeconds, createEngine, DEFAULT_ECHO, DEFAULT_REVERB, fitLength, loopSecondsOf, packProject, PROJECT_EXTENSION, serializeProject, SETTINGS_EXTENSION, uniqueFileName, uniqueId,
   unpackProject, unpackSources, type BeatRange, type Changes, type Grid, type Stereo,
 } from '../../src/index.ts'
 import {
@@ -9,7 +9,7 @@ import {
 } from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
 import {
-  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, shareEffects, stemLabel, usedSources, withCopy, withDurations, withoutStem, type Area, type Bench,
+  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, shareEffects, stemLabel, usedSources, withCopy, withLoopBars, withDurations, withoutStem, type Area, type Bench,
   type BenchStem,
 } from './bench.ts'
 import { demoLoops } from './demoLoops.ts'
@@ -238,7 +238,11 @@ export function useBench() {
         try {
           const { duration } = await engine.setAudio(id, input)
           sources.set(id, input)
-          return { id, name, duration, ...fitLength(timed, duration) }
+          // At another tempo that isn't a number of bars, and then it is worked out again when the tempo is set.
+          const marked = await loopSecondsOf(input)
+          const loop = marked === null ? null : fitLength(timed, marked)
+          const own = loop && Math.abs(loop.offBy) <= OFF_BY ? loop.bars : undefined
+          return { id, name, duration, own, ...fitLength(timed, duration, own) }
         } catch (error) {
           log.add(`${name} can't be used: ${inWords(error)}`, WARNING)
           return null
@@ -246,16 +250,18 @@ export function useBench() {
       }),
     )
     const good = added.filter((one) => one !== null)
-    for (const { name, duration, bars, offBy } of good) {
+    for (const { name, duration, bars, offBy, hasTail } of good) {
       log.add(`${name}: ${duration.toFixed(3)} s, ${bars} bars at ${timed.bpm} BPM`)
-      if (Math.abs(offBy) > OFF_BY) {
-        log.add(`${name} is ${Math.abs(offBy).toFixed(2)} s ${offBy > 0 ? 'longer' : 'shorter'} than that. Is the BPM right? Find BPM shows which ones fit.`, WARNING)
+      if (hasTail) {
+        log.add(`${name}: the last ${offBy.toFixed(2)} s are taken for its tail. If that is wrong, set the BPM, or Edit > Loop length.`)
+      } else if (Math.abs(offBy) > OFF_BY) {
+        log.add(`${name} is ${Math.abs(offBy).toFixed(2)} s shorter than that. Is the BPM right? Find BPM shows which ones fit.`, WARNING)
       }
     }
     setBench((old) => {
       const stems = [
         ...old.stems,
-        ...good.map(({ id, name, duration }, i) => ({ id, name, file: name, duration, volume: 1, plays: defaultPlays(old.stems.length + i), echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB })),
+        ...good.map(({ id, name, duration, own }, i) => ({ id, name, file: name, duration, ...(own === undefined ? {} : { bars: own }), volume: 1, plays: defaultPlays(old.stems.length + i), echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB })),
       ]
       return {
         ...old,
@@ -318,7 +324,8 @@ export function useBench() {
       for (const [id, blob] of audio) sources.set(id, blob)
       for (const { id, file } of project.sources ?? []) toneSources.set(id, { file, blob: cutFrom.get(id) as Blob })
       await Promise.all(buffers.map(([id, buffer]) => engine.setAudio(id, buffer)))
-      for (const { id, file } of project.assets) loops.opened(next, id, file)
+      // In a file without a known length, the tail is mixed into the start. It is written again.
+      for (const { id, file } of project.assets) if (project.cues[0]?.stems.some((stem) => stem.id === id && stem.bars)) loops.opened(next, id, file)
       setBench(next)
       setSaved(next)
       log.add(`opened ${file.name}: ${next.stems.length} stems`)
@@ -364,10 +371,10 @@ export function useBench() {
   }
 
   /** One loop as a file of its own. */
-  async function saveLoop(id: string, format: FileFormat) {
+  async function saveLoop(id: string, format: FileFormat, isWrapped: boolean) {
     setLoading(true)
     try {
-      const { file, ending } = await loops.fileOf(id, format)
+      const { file, ending } = await loops.fileOf(id, format, isWrapped)
       const stem = bench.stems.find((one) => one.id === id)
       const name = uniqueFileName(`${stem ? stemLabel(stem) : 'loop'}${ending}`, [])
       download(name, file)
@@ -463,7 +470,10 @@ export function useBench() {
     tryNotes,
     tryNote,
     holdNote,
-    saveLoop: (id: string, format: FileFormat) => void saveLoop(id, format),
+    /** `isWrapped`: its tail is mixed into its start, and not after its last bar. */
+    saveLoop: (id: string, format: FileFormat, isWrapped: boolean) => void saveLoop(id, format, isWrapped),
+    /** Where the loop of a file ends. Undefined: worked out from its length. */
+    setLoopBars: (id: string, bars: number | undefined) => setBench((old) => withLoopBars(old, id, bars)),
     /** Every stem gets the echo and the room of this one. */
     shareEffects: (id: string) => setBench((old) => shareEffects(old, id)),
 

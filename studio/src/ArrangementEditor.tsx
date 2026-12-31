@@ -8,9 +8,8 @@ import {
 import { Panel } from './frames.ts'
 import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
 import { usePlayKeys } from './keys.ts'
-import type { FileFormat } from './loops.ts'
 import { NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
-import { SaveButton } from './SaveButton.tsx'
+import { SaveButton, type Saving } from './SaveButton.tsx'
 import { percent } from './sound.ts'
 import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
 import type { Transport } from './useBench.ts'
@@ -32,7 +31,7 @@ interface ArrangementEditorProps {
   onRename(name: string): void
   onPlay(): void
   transport: Transport
-  onSave(format: FileFormat): void
+  saving: Saving
   onDone(): void
 }
 
@@ -110,7 +109,7 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
           <Label>Bars</Label>
           <Dropdown width={7} items={barItems} value={`${bars}`} onChange={(id) => change(setArrangementBars(arrangement, Number(id)))} />
           <Spacer />
-          {!compact && <SaveButton disabled={loading || isEmpty} onSave={props.onSave} />}
+          {!compact && <SaveButton disabled={loading || isEmpty} saving={props.saving} />}
           <Button onClick={props.onDone}> Done </Button>
         </Row>
       </Panel>
@@ -151,7 +150,7 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
           <Button disabled={shownPage >= pages - 1} onClick={() => setPage(shownPage + 1)}> ► </Button>
           <Button disabled={!canUndo} onClick={undo}> Undo </Button>
           <Button disabled={isEmpty} onClick={() => change({ ...arrangement, tracks: arrangement.tracks.map((track) => ({ ...track, bars: [] })) })}> Clear </Button>
-          {compact && <SaveButton disabled={loading || isEmpty} onSave={props.onSave} />}
+          {compact && <SaveButton disabled={loading || isEmpty} saving={props.saving} />}
         </Row>
         <Label>Click or drag over the bars where a stem is to play.</Label>
         <Label>{compact ? 'Changes to a stem are heard here too.' : 'It plays the stems themselves, so what you change in one of them, its notes or effects, is heard here too.'}</Label>

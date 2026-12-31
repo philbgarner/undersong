@@ -14,7 +14,7 @@ export { ARRANGEMENT_BARS_MAX, validateArrangement } from '../model/arrangement.
 export type { Arrangement, Track } from '../model/types.ts'
 export { cutTone, loudestAt, TONE_SECONDS, toneWave } from './tone.ts'
 export { INSTRUMENT_RANGES, PRESETS, type Preset, type Range } from './presets.ts'
-export { pitchFrequency, renderNote, renderPattern, renderPatternNote, renderRounds, type Rounds } from './render.ts'
+export { pitchFrequency, renderNote, renderPattern, renderPatternNote, renderRounds, renderWithTail, type Rounds } from './render.ts'
 export { DEFAULT_ECHO, DEFAULT_REVERB, ROOMS, type Room, type Stereo } from '../effects/effects.ts'
 export { wavFile } from './wav.ts'
 export { canEncodeOgg, encodeLoop, OPUS_RATE } from '../files/ogg.ts'

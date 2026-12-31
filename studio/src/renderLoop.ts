@@ -1,12 +1,12 @@
 import type { Grid, Stereo } from '../../src/index.ts'
 import type { Arrangement, Ingredient, Pattern } from '../../src/synth/index.ts'
 
-/** What the worker is to make: a loop from notes, or a mix of other sounds. */
-export type Job = { grid: Grid; sampleRate: number } & (
+/** What the worker is to make: a loop from notes, or a mix of other sounds. `tail`: played once, with what rings on after its last bar. */
+export type Job = { grid: Grid; sampleRate: number; tail?: boolean } & (
   | { kind: 'pattern'; pattern: Pattern }
   | { kind: 'arrangement'; arrangement: Arrangement; ingredients: ReadonlyMap<string, Ingredient> }
 )
-/** What was made. Of notes also the first time around, when nothing rings on from the end of the loop yet. */
+/** What was made. For a loop from notes also the first time around, when nothing rings on from the end of the loop yet. */
 export interface Made {
   loop: Stereo
   first?: Stereo

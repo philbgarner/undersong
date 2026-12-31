@@ -16,12 +16,11 @@ import { EffectControls } from './EffectControls.tsx'
 import { EnvelopeShape } from './EnvelopeShape.ts'
 import { InstrumentDialog } from './InstrumentDialog.tsx'
 import { usePlayKeys } from './keys.ts'
-import type { FileFormat } from './loops.ts'
 import { EFFECT_ITEMS, effectFromSlider, effectText, effectToSlider } from './noteEffectItems.ts'
 import { GRID_LABEL, NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
 import { Piano, usePiano } from './Piano.tsx'
 import { keyPitch, type PianoKey } from './pianoKeys.ts'
-import { SaveButton } from './SaveButton.tsx'
+import { SaveButton, type Saving } from './SaveButton.tsx'
 import { ENVELOPES, hertz, percent, presetInstrument, SOFT, time, withLength } from './sound.ts'
 import { ToneDialog, type Source, type SourceChoice } from './ToneDialog.tsx'
 import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
@@ -129,7 +128,7 @@ export interface LoopEditorProps {
   onRename(name: string): void
   onPlay(): void
   transport: Transport
-  onSave(format: FileFormat): void
+  saving: Saving
   onCuts(cuts: Filters): void
   /** Gives the other stems the same echo and room. */
   onShare(): void
@@ -704,7 +703,7 @@ export function LoopEditor(props: LoopEditorProps) {
               <Button onClick={() => setMore(true)}> More... </Button>
               {!isDrums && <Button onClick={() => setCutting(`tone-${drags.current++}`)}>{compact ? 'Own...' : 'Own sound...'}</Button>}
               <Spacer />
-              {!compact && <SaveButton disabled={loading} onSave={props.onSave} />}
+              {!compact && <SaveButton disabled={loading} saving={props.saving} />}
             </Row>
             {instrument && (
               <Row gap={2}>

@@ -22,6 +22,8 @@ export interface BenchStem {
   file?: string
   /** Of its audio, in seconds. */
   duration: number
+  /** How many bars the loop of its file has, where that isn't worked out from the length. The rest is its tail. */
+  bars?: number
   volume: number
   plays: Plays
   /** Of a loop that was made here, these are in its pattern: see effectsOf. */
@@ -128,9 +130,11 @@ const liveArrangement = (arrangement: Arrangement, stems: readonly BenchStem[]):
   }),
 })
 
-const cueStem = ({ id, name, volume, echo, reverb, lowCut, highCut, arrangement }: BenchStem, stems: readonly BenchStem[], section?: string): Stem => ({
+const cueStem = ({ id, name, bars, volume, echo, reverb, lowCut, highCut, pattern, arrangement }: BenchStem, stems: readonly BenchStem[], section?: string): Stem => ({
   id, name, volume,
   ...(arrangement ? { arrangement: liveArrangement(arrangement, stems) } : { assetId: id }),
+  // The file of a loop that was made here has its tail after these.
+  ...(pattern ? { bars: pattern.bars } : bars === undefined ? {} : { bars }),
   ...filtersOf({ lowCut, highCut }),
   ...(section === undefined ? {} : { section }),
   ...(echo.amount > 0 ? { echo } : {}),
@@ -165,6 +169,18 @@ export const withDurations = (bench: Bench): Bench => ({
     const made = stem.pattern ?? stem.arrangement
     const duration = made ? patternSeconds(made, bench) : stem.duration
     return duration === stem.duration ? stem : { ...stem, duration }
+  }),
+})
+
+/** Says how many bars the loop of a file has. Undefined: that is worked out from its length. */
+export const withLoopBars = (bench: Bench, id: string, bars: number | undefined): Bench => ({
+  ...bench,
+  stems: bench.stems.map((stem) => {
+    if (stem.id !== id) return stem
+    const next = { ...stem }
+    if (bars === undefined) delete next.bars
+    else next.bars = bars
+    return next
   }),
 })
 
@@ -212,7 +228,7 @@ function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Benc
     const id = plays === 'always' ? plays : areaId(plays)
     const name = plays === 'always' ? 'Always' : `Area ${plays}`
     if (own.length > 0) {
-      const length = Math.max(...own.map((stem) => fitLength({ bpm, beatsPerBar }, stem.duration).bars))
+      const length = Math.max(...own.map((stem) => fitLength({ bpm, beatsPerBar }, stem.duration, stem.bars).bars))
       cue = addSection(cue, { id, name, bars: length })
       for (const stem of own) cue = addStem(cue, cueStem(stem, stems, id))
     }
@@ -275,10 +291,10 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
     const place = mode === 'loops' ? section : cue.states.find((state) => Object.hasOwn(state.mix, stem))?.id
     return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? 'never')
   }
-  const stems = cue.stems.map(({ id, name, volume, section, echo = DEFAULT_ECHO, reverb = DEFAULT_REVERB, lowCut, highCut, arrangement: live }): BenchStem => {
+  const stems = cue.stems.map(({ id, name, volume, section, echo = DEFAULT_ECHO, reverb = DEFAULT_REVERB, lowCut, highCut, bars, arrangement: live }): BenchStem => {
     const arrangement = live && { ...live, tracks: live.tracks.map(({ stem, volume, bars }) => ({ stem, volume, bars })) }
     const { pattern, file } = project.assets.find((asset) => asset.id === id) ?? {}
-    return { id, name, volume, duration: arrangement ? patternSeconds(arrangement, cue) : (durations.get(id) ?? 0), plays: placeOf(id, section), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : arrangement ? { arrangement } : { file }) }
+    return { id, name, volume, duration: arrangement ? patternSeconds(arrangement, cue) : (durations.get(id) ?? 0), plays: placeOf(id, section), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : arrangement ? { arrangement } : { file, ...(bars === undefined ? {} : { bars }) }) }
   })
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
   const bench: Bench = {

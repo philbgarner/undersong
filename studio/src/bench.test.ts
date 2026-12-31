@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addRule, DEFAULT_ECHO, DEFAULT_REVERB, parseProject, serializeProject, validateCue } from '../../src/index.ts'
 import { createArrangement, createPattern, setHeard } from '../../src/synth/index.ts'
-import { arrangementsWith, doubled, effectsOf, shareEffects, withCopy, withoutStem } from './bench.ts'
+import { arrangementsWith, doubled, effectsOf, shareEffects, withLoopBars, withCopy, withoutStem } from './bench.ts'
 import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemLabel, stemSource, withDurations, type Bench, type Plays } from './bench.ts'
 
 it('makes a cue that can be played', () => {
@@ -166,4 +166,13 @@ it('gives every stem the same echo and room, but not the same amount', () => {
   expect(effectsOf(other!)).toEqual({ echo: { amount: 0, beats: 0.25, repeat: 0.7 }, reverb: { ...DEFAULT_REVERB, amount: 0.12 } })
   // A loop has them in its own sound, and only there.
   expect(other!.echo).toBe(DEFAULT_ECHO)
+})
+
+it('keeps where the loop of a file ends, and of a loop made here always says so', () => {
+  const base = { duration: 13, volume: 1, plays: 'always' as const, echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB }
+  const bench = withLoopBars({ ...EMPTY_BENCH, stems: [{ ...base, id: 'a', name: 'a', file: 'a.ogg' }, { ...base, id: 'b', name: 'b', pattern: createPattern(undefined, { bars: 2 }) }] }, 'a', 4)
+  const project = benchProject(bench)
+  expect(project.cues[0]!.stems.map(({ bars }) => bars)).toEqual([4, 2])
+  expect(projectBench(project, new Map([['a', 13], ['b', 5]])).stems.map(({ bars }) => bars)).toEqual([4, undefined])
+  expect(benchProject(withLoopBars(bench, 'a', undefined)).cues[0]!.stems[0]).not.toHaveProperty('bars')
 })

@@ -1,5 +1,6 @@
 // Making an arrangement: editing its bars, and mixing it down to one loop for a file. The engine plays it without that.
 import { activeFilters, echo, echoRepeats, filter, FILTER_MEMORY, reverb, type Filters, type Room, type Stereo } from '../effects/effects.ts'
+import { tailRing, withoutSilence } from '../effects/tail.ts'
 import { barSeconds, beatSeconds, fitLength } from '../engine/clock.ts'
 import { ARRANGEMENT_BARS_MAX, BAR_FADE, ringBars } from '../model/arrangement.ts'
 import type { Arrangement, Echo, Grid, Reverb, Track } from '../model/types.ts'
@@ -57,7 +58,9 @@ export const removeTrack = (arrangement: Arrangement, stem: string): Arrangement
 export interface Ingredient extends Filters {
   /** One or two. */
   channels: readonly Float32Array[]
-  /** The same as it is the first time around, as renderRounds gives it. Left out: what is at the start of the loop is always heard. */
+  /** How many bars its loop has, as in a stem. */
+  bars?: number
+  /** The same as it is the first time around, as renderRounds gives it. Left out: `channels` have their tail after the loop, if any. */
   first?: readonly Float32Array[]
   echo?: Echo
   reverb?: Reverb
@@ -99,34 +102,54 @@ function addTo(target: Float32Array, sound: Float32Array, amount = 1) {
   for (let i = 0; i < target.length; i++) target[i] = (target[i] as number) + (sound[i] as number) * amount
 }
 
+/** A sound as it is the first time around, and as it is in every other round. */
+function roundsOf({ channels, first, bars }: Ingredient, grid: Grid, sampleRate: number): { own: number; loop: readonly Float32Array[]; first?: readonly Float32Array[] } {
+  const { bars: own, seconds, hasTail } = fitLength(grid, (channels[0]?.length ?? 0) / sampleRate, first ? undefined : bars)
+  if (first) return { own, loop: channels, first }
+  const round = seconds * sampleRate
+  const ring = hasTail && tailRing(channels, round)
+  if (!ring) return { own, loop: channels }
+  const once = channels.map((channel) => channel.slice(0, Math.ceil(round - 1e-3)))
+  return { own, loop: once.map((channel, c) => channel.map((value, i) => value + (ring[c]?.[i] ?? 0))), first: once }
+}
+
 /**
  * The loop of an arrangement, in two channels, as long as its bars up to the next whole sample. What echoes past its end is at its
  * start, so it repeats without a seam. A mix that would be too loud is turned down as a whole, which leaves its sound alone.
+ * With `tail` it is played once, and what rings on comes after its last bar.
  */
 export function mixArrangement(
-  { bars, tracks }: Arrangement, grid: Grid, sampleRate: number, ingredients: ReadonlyMap<string, Ingredient>,
+  { bars, tracks }: Arrangement, grid: Grid, sampleRate: number, ingredients: ReadonlyMap<string, Ingredient>, { tail = false }: { tail?: boolean } = {},
 ): Stereo {
   const bar = barSeconds(grid) * sampleRate
   const frames = Math.ceil(bars * bar - 1e-3)
-  const silence = () => new Float32Array(frames)
+  const played = tracks.filter(({ bars: heard, volume }) => heard.length > 0 && volume > 0).map(({ stem, volume, bars: heard }) => {
+    const ingredient = ingredients.get(stem)
+    if (!ingredient) throw new Error(`The sound of "${stem}" is missing`)
+    return { volume, heard, ingredient, ...roundsOf(ingredient, grid, sampleRate) }
+  })
+  // The rounds after the last bar, in which only tails are heard, and then the effects.
+  const over = tail ? Math.max(0, ...played.map(({ own }) => own)) : 0
+  const wet = tail ? Math.max(0, ...played.map(({ ingredient: { echo: repeats, reverb: room } }) => Math.max(
+    repeats?.amount ? repeats.beats * beatSeconds(grid) * echoRepeats(repeats.repeat) : 0, room?.amount ? room.seconds : 0,
+  ))) : 0
+  const total = tail ? Math.ceil((bars + over) * bar + wet * sampleRate) : frames
+  const silence = () => new Float32Array(total)
   const mix: Stereo = [silence(), silence()]
   /** What goes into each effect. Sounds that have it set alike share one. */
   const toEcho = new Map<string, { settings: Echo; sides: Stereo }>()
   const toReverb = new Map<string, { settings: Reverb; middle: Float32Array }>()
   const fade = Math.min(bar / 2, BAR_FADE * sampleRate)
 
-  for (const { stem, volume, bars: heard } of tracks) {
-    const ingredient = ingredients.get(stem)
-    if (heard.length === 0 || volume === 0) continue
-    if (!ingredient) throw new Error(`The sound of "${stem}" is missing`)
+  for (const { volume, heard, ingredient, own, loop, first } of played) {
     const filtered = (sides: readonly Float32Array[]) => sides.map((side) => loopFiltered(side, sampleRate, ingredient))
-    const channels = filtered(ingredient.channels)
+    const channels = filtered(loop)
     const length = channels[0]?.length ?? 0
-    const own = fitLength(grid, length / sampleRate).bars
     const round = Math.round(own * bar)
     const isOn = new Set(heard)
-    const rings = new Set(ringBars(heard, bars, own))
-    const clean = ingredient.first && rings.size < bars ? filtered(ingredient.first) : channels
+    // Played once, its end doesn't come before its start.
+    const rings = new Set(tail ? ringBars(heard, Math.ceil((bars + own) / bars) * bars, own) : ringBars(heard, bars, own))
+    const clean = first && rings.size < (tail ? Infinity : bars) ? filtered(first) : channels
     const sides = [0, 1].map((side) => {
       const read = (at: number, bar: number) => {
         const from = rings.has(bar) ? channels : clean
@@ -136,9 +159,10 @@ export function mixArrangement(
         return source[i] ?? (i === length ? (source[0] ?? 0) : 0)
       }
       const out = silence()
+      const goesOn = tail && bars % own === 0 && rings.has(bars)
       for (let b = 0; b < bars; b++) {
         const next = (b + 1) % bars
-        const [now, then] = [isOn.has(b), isOn.has(next)]
+        const [now, then] = [isOn.has(b), isOn.has(next) && !(tail && next === 0)]
         if (!now && !then) continue
         const from = Math.round(b * bar)
         const to = b === bars - 1 ? frames : Math.round((b + 1) * bar)
@@ -146,10 +170,17 @@ export function mixArrangement(
         const there = Math.round((next % own) * bar)
         for (let i = from; i < to; i++) {
           // Just before the line this bar fades into the next one. Where the sound simply goes on, both are the same.
-          const share = Math.max(0, 1 - (to - i) / fade)
+          const share = goesOn && b === bars - 1 ? 0 : Math.max(0, 1 - (to - i) / fade)
           const old = now ? read(here + i - from, b) * (1 - share) : 0
           out[i] = (old + (then && share > 0 ? read(there - (to - i), next) * share : 0)) * volume
         }
+      }
+      // After the last bar only what is added to a round is left.
+      for (let b = bars; goesOn && b < bars + own; b++) {
+        const [from, here] = [Math.round(b * bar), Math.round((b - bars) * bar)]
+        const [ringing, alone] = [channels[side] ?? channels[0], clean[side] ?? clean[0]] as [Float32Array, Float32Array]
+        const count = Math.min(Math.round((b + 1) * bar) - from, length - here)
+        for (let i = 0; i < count; i++) out[from + i] = ((ringing[here + i] as number) - (alone[here + i] as number)) * volume
       }
       return out
     })
@@ -174,10 +205,10 @@ export function mixArrangement(
   }
 
   for (const { settings: { beats, repeat }, sides } of toEcho.values()) {
-    sides.forEach((side, s) => addTo(mix[s] as Float32Array, loopEcho(side, sampleRate, beats * beatSeconds(grid), repeat)))
+    sides.forEach((side, s) => addTo(mix[s] as Float32Array, (tail ? echo : loopEcho)(side, sampleRate, beats * beatSeconds(grid), repeat)))
   }
-  for (const { settings, middle } of toReverb.values()) loopReverb(middle, sampleRate, settings).forEach((side, s) => addTo(mix[s] as Float32Array, side))
+  for (const { settings, middle } of toReverb.values()) (tail ? reverb : loopReverb)(middle, sampleRate, settings).forEach((side, s) => addTo(mix[s] as Float32Array, side))
   const peak = mix.reduce((most, side) => side.reduce((loudest, value) => Math.max(loudest, Math.abs(value)), most), 0)
-  if (peak > 1) for (const side of mix) for (let i = 0; i < frames; i++) side[i] = (side[i] as number) / peak
-  return mix
+  if (peak > 1) for (const side of mix) for (let i = 0; i < side.length; i++) side[i] = (side[i] as number) / peak
+  return tail ? withoutSilence(mix, frames) : mix
 }

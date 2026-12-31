@@ -1,7 +1,7 @@
 // Renders the engine to samples in a real browser and measures them. Run by scripts/audio-check.mjs.
 import { addRule, addSection, addState, addStem, createCue, createEngine, DEFAULT_ECHO, DEFAULT_REVERB, updateStem, type Arrangement, type Cue, type Engine } from '../src/index.ts'
 import { filter } from '../src/effects/effects.ts'
-import { createPattern, encodeLoop, mixArrangement, OPUS_RATE, PRESETS, putNote, renderPattern, renderRounds } from '../src/synth/index.ts'
+import { createPattern, encodeLoop, mixArrangement, OPUS_RATE, PRESETS, putNote, renderPattern, renderRounds, renderWithTail } from '../src/synth/index.ts'
 
 interface Result {
   name: string
@@ -290,6 +290,20 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const expected = [0.2, 0.2, 0.7, 0.7, 0.2, 0.7, 0, 0.2, 0.7, 0.2, 0.2]
     const off = Math.max(...got.map((one, i) => Math.abs(one - (expected[i] ?? 0))))
     return { ok: off < 0.001, detail: got.map((one) => one.toFixed(2)).join(', ') }
+  },
+  async 'a file with its tail after the last bar rings on the same, and so does an ogg'() {
+    const file = buffer(2.5, (data) => data.forEach((_, i) => (data[i] = i < 2 * RATE ? 0.2 : 0.5)))
+    const cue = (bars?: number) => updateStem(together(['a']), 'a', bars === undefined ? {} : { bars })
+    const [guessed, told] = [await render(cue(), { a: file }, 7), await render(cue(1), { a: file }, 7)]
+    const got = [0.2, 1, 2.2, 3, 4.2, 6.2].map((time) => value(guessed, time))
+    const off = Math.max(...got.map((one, i) => Math.abs(one - ([0.2, 0.2, 0.7, 0.2, 0.7, 0.7][i] ?? 0))), ...got.map((one, i) => Math.abs(one - value(told, [0.2, 1, 2.2, 3, 4.2, 6.2][i] ?? 0))))
+    const grid = { bpm: 120, beatsPerBar: 4 }
+    const pattern = putNote(createPattern(PRESETS.find(({ id }) => id === 'pluck')!, { bars: 1 }), { step: 14, length: 2, pitch: 69, volume: 1 })
+    const whole = renderWithTail(pattern, grid, OPUS_RATE)
+    const read = await new OfflineAudioContext(2, 1, OPUS_RATE).decodeAudioData(await (await encodeLoop(whole, 2 * OPUS_RATE)).arrayBuffer())
+    const loudest = (from: number, to: number) => read.getChannelData(0).slice(from * OPUS_RATE, to * OPUS_RATE).reduce((most, one) => Math.max(most, Math.abs(one)), 0)
+    const ok = off < 0.001 && read.length === whole[0].length && loudest(0, 0.5) < 1e-3 && loudest(2, 2.1) > 0.02
+    return { ok, detail: `${got.map((one) => one.toFixed(2)).join(', ')}. The ogg: ${loudest(0, 0.5).toExponential(1)} at the start, ${loudest(2, 2.1).toFixed(2)} after its bar, ${read.length - whole[0].length} samples too long, off by ${off.toExponential(1)}` }
   },
   async 'with its first round, a loop still has no seam'() {
     const { loop, first } = renderRounds(putNote(createPattern(PRESETS.find(({ id }) => id === 'pad')!, { bars: 1 }), { step: 12, length: 4, pitch: 57, volume: 1 }), { bpm: 120, beatsPerBar: 4 }, RATE)

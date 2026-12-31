@@ -88,6 +88,29 @@ describe('mixing', () => {
     expect([0, 1, 2, 3].map((bar) => Math.round(left[bar * BAR + 50]! * 10))).toEqual([0, 1, 5, 0])
   })
 
+  it('takes what comes after the bars of a sound for its tail', () => {
+    // A bar at 0.1, and 100 samples at 0.4 after it.
+    const channels = [Float32Array.from({ length: BAR + 100 }, (_, i) => (i < BAR ? 0.1 : 0.4))]
+    const [left] = mix(setHeard(createArrangement(4), a, 1, 2, true), { a: { channels, bars: 1 } })
+    expect([0, 1, 2, 3].map((bar) => Math.round(left[bar * BAR + 50]! * 10))).toEqual([0, 1, 5, 0])
+  })
+
+  it('can have its own tail after its last bar, and none at its start', () => {
+    const channels = [Float32Array.from({ length: BAR + 100 }, (_, i) => (i < BAR ? 0.1 : 0.4))]
+    const full = setHeard(createArrangement(2), a, 0, 1, true)
+    const played = (more: Partial<Ingredient> = {}) => mixArrangement(full, grid, RATE, new Map([['a', { channels, bars: 1, ...more }]]), { tail: true })[0]
+    const left = played()
+    expect(left.length).toBe(2 * BAR + 100)
+    expect([50, BAR + 50, 2 * BAR - 1, 2 * BAR + 50].map((at) => Math.round(left[at]! * 10))).toEqual([1, 5, 1, 4])
+    // An echo goes on after it too, but doesn't begin before what it repeats.
+    const echoed = played({ echo: { amount: 1, beats: 1, repeat: 0.5 } })
+    expect(echoed.length).toBeGreaterThan(2 * BAR + 1000)
+    expect(echoed[50]).toBeCloseTo(0.1)
+    // Cut off in the middle, nothing is left to ring on.
+    const cut = mixArrangement(setHeard(createArrangement(2), a, 0, 0, true), grid, RATE, new Map([['a', { channels, bars: 1 }]]), { tail: true })
+    expect(cut[0].length).toBe(2 * BAR)
+  })
+
   it('plays a sound through its filters, without a seam', () => {
     const wave = (hertz: number) => (i: number) => 0.4 * Math.sin((2 * Math.PI * hertz * i) / RATE)
     const loud = (side: Float32Array) => Math.max(...side.map(Math.abs))

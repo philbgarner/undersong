@@ -8,16 +8,18 @@ import { PRESETS } from '../../src/synth/index.ts'
 import { Dialog, Panel } from './frames.ts'
 import { ArrangementEditor } from './ArrangementEditor.tsx'
 import { EffectsDialog } from './EffectsDialog.tsx'
+import { NumberField } from './NumberField.tsx'
+import { LengthDialog } from './LengthDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
 import { areaList, areasFor, MODE_FADE, arrangementsWith, doubled, hasEffects, isMade, stemLabel, stemSource, withEffects, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { usePlayKeys } from './keys.ts'
-import type { FileFormat } from './loops.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
-import { FORMATS } from './SaveButton.tsx'
+import { savingOf, type Saving } from './SaveButton.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
 import { ThemesDialog } from './ThemesDialog.tsx'
 import { useColours, type Colours } from './themes.ts'
+import { useStored } from './useStored.ts'
 import { useTour } from './useTour.ts'
 import { METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
 
@@ -71,39 +73,6 @@ const watchFull = (changed: () => void) => {
 }
 const percent = (value: number) => `${Math.round(value * 100)}%`
 const seconds = (value: number) => `${value.toFixed(2)} s`
-
-interface NumberFieldProps {
-  label: string
-  value: number
-  min: number
-  max: number
-  whole?: boolean
-  disabled?: boolean
-  onChange(value: number): void
-}
-
-/** A field that passes on only numbers that fit, and shows what was typed until then. */
-function NumberField({ label, value, min, max, whole = false, disabled = false, onChange }: NumberFieldProps) {
-  const [text, setText] = useState(String(value))
-  const [shown, setShown] = useState(value)
-  if (shown !== value) {
-    setShown(value)
-    setText(String(value))
-  }
-  const edit = (next: string) => {
-    setText(next)
-    const number = Number(next)
-    if (next.trim() === '' || !(number >= min && number <= max) || (whole && !Number.isInteger(number))) return
-    setShown(number)
-    onChange(number)
-  }
-  return (
-    <Row gap={1}>
-      <Label>{label}</Label>
-      <TextField disabled={disabled} width={6} maxLength={6} value={text} onChange={edit} onSubmit={() => setText(String(value))} />
-    </Row>
-  )
-}
 
 /** The beats of this bar, and where the loop is. */
 function Beats({ live, beatsPerBar, bars }: { live: Live; beatsPerBar: number; bars: number }) {
@@ -161,23 +130,24 @@ interface StemRowProps {
   onRemove(): void
   onEdit(): void
   onEffects(): void
-  onSave(format: FileFormat): void
+  onLength(): void
+  saving: Saving
 }
 
 /** From here on there is room for a stem and its instrument in one row. */
 const ONE_ROW_COLS = 127
 
 /** One row, or two where there is no room for that. */
-function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy, onRemove, onEdit, onEffects, onSave }: StemRowProps) {
+function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy, onRemove, onEdit, onEffects, onLength, saving }: StemRowProps) {
   const [menu, setMenu] = useState(false)
   const opener = useRef<UiNode>(null)
   const items = useMemo<ListItem[]>(
     () => [
       ...(isMade(stem) ? [{ id: 'notes', label: stem.pattern ? 'Notes...' : 'Arrangement...' }] : []),
       { id: 'effects', label: 'Effects...', glyph: hasEffects(stem) ? '✓' : ' ' },
-      ...(isMade(stem) ? [{ id: 'line', separator: true }, ...FORMATS.map(({ id, label }) => ({ id, label: `Save as ${label}`, disabled: loading }))] : []),
+      ...(isMade(stem) ? [{ id: 'line', separator: true }, ...saving.items] : [{ id: 'length', label: 'Loop length...', glyph: stem.bars === undefined ? ' ' : '✓' }]),
     ],
-    [stem, loading],
+    [stem, saving],
   )
   const { colors } = useTheme()
   const dim = useMemo(() => ({ text: colors.textDim }), [colors])
@@ -188,7 +158,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
   // A file that still goes by its own name needn't be named twice.
   const plain = !isMade(stem) && source === stem.name
   const instrument = (width: number) => <Label width={width} style={dim}>{plain ? '' : source}</Label>
-  const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, ...Object.fromEntries(FORMATS.map(({ id }) => [id, () => onSave(id)])) }
+  const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, length: onLength }
   const plays = <Dropdown width={13} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
   const volume = (
     <Slider width={roomy ? 18 : 24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(next) => onChange({ volume: next })} />
@@ -198,7 +168,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
   const edit = (
     <>
       <Button ref={opener} onClick={() => setMenu(true)}>Edit</Button>
-      <Menu open={menu} anchor={opener} items={items} onSelect={(id) => actions[id]?.()} onClose={() => setMenu(false)} />
+      <Menu open={menu} anchor={opener} items={items} onSelect={(id) => (actions[id] ?? (() => saving.onSelect(id)))()} onClose={() => setMenu(false)} />
     </>
   )
   const copy = <Button disabled={loading} onClick={onCopy}>Dupl</Button>
@@ -267,6 +237,11 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   /** The new loop is to begin with a sound of the user's own. */
   const [withTone, setWithTone] = useState(false)
   const [effects, setEffects] = useState<string | null>(null)
+  /** The stem whose loop length is shown. */
+  const [measured, setMeasured] = useState<string | null>(null)
+  const [wrapped, setWrapped] = useStored('mix-tail', ['on', 'off'], 'off')
+  const savingFor = (id: string, before = '') =>
+    savingOf(wrapped === 'on', (next) => setWrapped(next ? 'on' : 'off'), (format) => bench.saveLoop(id, format, wrapped === 'on'), bench.loading, before)
   /** A stem that is to be removed, though arrangements play it. */
   const [removing, setRemoving] = useState<string | null>(null)
   const { loading, edited } = bench
@@ -405,7 +380,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
             bench.edit(stem.id)
           }}
           onEffects={() => setEffects(stem.id)}
-          onSave={(format) => bench.saveLoop(stem.id, format)}
+          onLength={() => setMeasured(stem.id)}
+          saving={savingFor(stem.id, 'Save as ')}
         />
       ))}
       {twice.map(({ pair, both }) => (
@@ -497,6 +473,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     </>
   )
 
+  const measuredStem = stems.find((stem) => stem.id === measured)
   const effected = stems.find((stem) => stem.id === effects)
   const removed = stems.find(({ id }) => id === removing)
   const arranger = edited?.arrangement && (
@@ -505,7 +482,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onChange={(arrangement) => bench.changeArrangement(edited.id, arrangement)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
       onPlay={toggle} transport={bench.transport}
-      onSave={(format) => bench.saveLoop(edited.id, format)}
+      saving={savingFor(edited.id)}
       onDone={() => bench.edit(null)}
     />
   )
@@ -516,7 +493,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onChange={(pattern) => bench.changePattern(edited.id, pattern)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
       onPlay={toggle} transport={bench.transport}
-      onSave={(format) => bench.saveLoop(edited.id, format)}
+      saving={savingFor(edited.id)}
       onCuts={(cuts) => bench.changeStem(edited.id, cuts)} onShare={() => bench.shareEffects(edited.id)} onHold={bench.holdNote}
       onDone={() => bench.edit(null)}
       onTry={bench.tryNotes} onTryNote={(pattern, note) => bench.tryNote(pattern, note, bench.bench)}
@@ -603,6 +580,10 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           From a sound of your own...
         </Button>
       </Dialog>
+      <LengthDialog
+        stem={measuredStem} grid={bench.bench} onClose={() => setMeasured(null)}
+        onBars={(next) => measured !== null && bench.setLoopBars(measured, next)}
+      />
       <EffectsDialog
         stem={effected} onClose={() => setEffects(null)}
         onEffects={(change) => effected && bench.changeStem(effected.id, withEffects(effected, change))}

@@ -46,6 +46,7 @@ export function validateCue(cue: Cue): string[] {
     problems.push(...effectProblems(stem, `stem "${stem.name}"`))
     inSection(`Stem "${stem.name}"`, stem.section)
     check((stem.assetId === undefined) !== (stem.arrangement === undefined), `Stem "${stem.name}" must have either a sound or an arrangement`)
+    check(stem.bars === undefined || (isCount(stem.bars) && !stem.arrangement), `The loop of stem "${stem.name}" must be a whole number of bars from 1`)
     if (!stem.arrangement) continue
     for (const problem of validateArrangement(stem.arrangement, playable)) check(false, `${stem.name}: ${problem}`)
     for (const state of stem.arrangement.tracks.flatMap((track) => track.states ?? [])) {
