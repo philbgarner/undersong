@@ -777,9 +777,11 @@ export function createEngine(options: EngineOptions = {}): Engine {
   /** Clicks from one beat to another, again and again or, for a count, once. */
   function startClick(playing: Cue, from: number, to: number, at: number, offset: number, volume: number, isCount: boolean) {
     const track = clickTrack(playing, from, to, context.sampleRate)
+    const buffer = context.createBuffer(1, track.length, context.sampleRate)
+    buffer.copyToChannel(track, 0)
     const source = context.createBufferSource()
-    source.buffer = context.createBuffer(1, track.length, context.sampleRate)
-    source.buffer.copyToChannel(track, 0)
+    // Only once it is filled: Firefox takes what is in it now.
+    source.buffer = buffer
     source.loop = !isCount
     source.loopEnd = (to - from) * beatSeconds(playing)
     const gain = context.createGain()

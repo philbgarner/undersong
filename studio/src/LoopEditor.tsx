@@ -355,10 +355,11 @@ export function LoopEditor(props: LoopEditorProps) {
     }
     setClip(clipboard)
   }
-  useShortcut('Ctrl+X', () => {
+  const cut = () => {
     copy()
-    removeChosen()
-  }, { enabled: hasChosen })
+    removeSome()
+  }
+  useShortcut('Ctrl+X', cut, { enabled: canCopy && !isPasting })
   const moveGhost = (next: ClipPlace) => {
     if (!clip || !ghost) return
     const there = placeClip(pattern, clip, next, bench)
@@ -624,9 +625,9 @@ export function LoopEditor(props: LoopEditorProps) {
     return isDrums ? 'Click to add or remove a hit. Shift+click makes it soft.' : `Click: add or remove. Drag: longer, higher, lower.${compact ? '' : ' Shift+click makes a note soft.'}`
   }
   const copyHint = isPasting ? 'Arrow keys move it. Esc: cancel.'
-    : hasChosen ? 'Copy takes the selected notes.'
-    : canCopy ? 'Copy takes the marked part. Del removes its notes.'
-    : `${TIMELINE_HINT} Copy takes that part.`
+    : hasChosen ? 'Copy and Cut take the selected notes.'
+    : canCopy ? 'Copy and Cut take the marked part. Del removes its notes.'
+    : `${TIMELINE_HINT} Copy and Cut take that part.`
   const keysHint = (): string => {
     if (props.countIn !== null) return `Get ready: ${props.countIn}`
     if (isRecording && playing) return compact ? 'Play now.' : wide ? 'What you play is written into the loop, on the nearest steps. Undo takes back one round.' : 'What you play is written into the loop.'
@@ -736,6 +737,7 @@ export function LoopEditor(props: LoopEditorProps) {
         <Row gap={1}>
           {compact && tools}
           <Button disabled={!isPasting && !canCopy} onClick={isPasting ? () => setGhostAt(null) : copy}>{isPasting ? ' Cancel ' : ' Copy '}</Button>
+          {!isPasting && <Button disabled={!canCopy} onClick={cut}> Cut </Button>}
           <Button disabled={!canPaste} onClick={isPasting ? placeGhost : paste}>{isPasting ? ' Place ' : ' Paste '}</Button>
           {!compact && <Label>{copyHint}</Label>}
         </Row>
