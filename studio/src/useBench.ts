@@ -35,7 +35,7 @@ let loudness = START_VOLUME
 /** New loops are no longer than this, whatever the length of the music. */
 const NEW_LOOP_BARS = 4
 /** Loops made here begin at this volume, so that several together don't get too loud. */
-const LOOP_VOLUME = 0.7
+export const LOOP_VOLUME = 0.7
 
 const inWords = (error: unknown) => (error instanceof Error ? error.message : String(error))
 

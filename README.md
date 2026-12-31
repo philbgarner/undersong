@@ -171,7 +171,7 @@ Without files, make loops there: pick a sound and click notes into a grid. The p
 The keys A to ' and the row above play the sound like a piano, and Z and X change the octave.
 With Record on, on the tab Keys, what you play while the loop plays is written into it as notes.
 A click gives the beat there, and a bar is counted in before a recording starts. Both can be switched off.
-Space plays and stops. Every slider has its value beside it, which can be typed.
+Space plays and stops. Knobs and faders are dragged, with Shift for small steps, or turned with the arrow keys; a knob takes the wheel too. A double click goes back to the start, and the value can be typed.
 "New arrangement" puts stems together bar by bar into one longer piece. A stem of an area is heard in it only while that area is on.
 
 ```bash

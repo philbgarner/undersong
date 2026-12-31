@@ -1,11 +1,12 @@
 // Echo, reverb and cuts, the same wherever they are set.
 import type { ListItem } from 'atomic-tui'
-import { Button, Column, Dropdown, Label, Row } from 'atomic-tui/react'
+import { Button, Column, Dropdown, Label, Row, Scroll } from 'atomic-tui/react'
 import {
   DEFAULT_ECHO, DEFAULT_REVERB, ECHO_REPEAT_MAX, FILTER_HERTZ, REVERB_SECONDS, REVERB_SIZE, REVERB_TONE, ROOMS, type Echo, type Filters, type Reverb,
 } from '../../src/index.ts'
+import { LABEL_STYLE, plateRows, Plates, type PlateItem } from './hardware.tsx'
 import { hertz, percent } from './sound.ts'
-import { ValueSlider } from './ValueSlider.tsx'
+import { across, Knob, KNOB_ROWS } from './Turnable.tsx'
 
 /** As note values, where a beat is a quarter. */
 const TIMES: readonly { beats: number; label: string }[] = [
@@ -21,16 +22,20 @@ const seconds = (value: number) => `${value.toFixed(1)} s`
 const times = (value: number) => `${value.toFixed(2)}x`
 const lowFormat = (value: number) => (value <= FILTER_HERTZ.min ? 'off' : hertz(value))
 const highFormat = (value: number) => (value >= FILTER_HERTZ.max ? 'off' : hertz(value))
-const LABEL = 12
+
+/** One for a list, then a knob with its label and its value, and the frame. */
+const plateHeight = (knobRows: number) => 1 + knobRows + 2 + 2
 
 export interface EffectControlsProps {
   echo: Echo
   reverb: Reverb
   cuts: { lowCut?: number | undefined; highCut?: number | undefined }
-  /** Of each slider. */
-  width: number
-  /** Echo and reverb next to each other. */
-  wide: boolean
+  /** The columns there are. */
+  room: number
+  /** The rows there are: it scrolls if it needs more. */
+  rows: number
+  /** What else is set in the same place, before these. */
+  before?: ((knobRows: number) => PlateItem) | undefined
   /** `setting` is the same for changes that belong together. */
   onEcho(echo: Echo, setting: string): void
   onReverb(reverb: Reverb, setting: string): void
@@ -39,41 +44,67 @@ export interface EffectControlsProps {
   onShare(): void
 }
 
-export function EffectControls({ echo, reverb, cuts, width, wide, onEcho, onReverb, onCuts, onShare }: EffectControlsProps) {
+export function EffectControls({ echo, reverb, cuts, room, rows, before, onEcho, onReverb, onCuts, onShare }: EffectControlsProps) {
   // One from a project that was edited by hand is offered too.
   const known = TIMES.some(({ beats }) => beats === echo.beats) ? TIMES : [...TIMES, { beats: echo.beats, label: `${echo.beats} beats` }]
-  const room = ROOMS.find(({ room: one }) => one.seconds === reverb.seconds && one.size === reverb.size && one.tone === reverb.tone)
-  const common = { labelWidth: LABEL, width }
-  const left = (
-    <Column>
-      <ValueSlider {...common} label="Echo" min={0} max={1} step={0.01} value={echo.amount} format={percent} onChange={(amount) => onEcho({ ...echo, amount }, 'amount')} />
-      <Row gap={1}>
-        <Label width={LABEL}>Echo time</Label>
-        <Dropdown width={14} items={known.map(({ beats, label }) => ({ id: `${beats}`, label }))} value={`${echo.beats}`} onChange={(id) => onEcho({ ...echo, beats: Number(id) }, 'beats')} />
-      </Row>
-      <ValueSlider
-        {...common} label="Feedback" min={0} max={ECHO_REPEAT_MAX} step={0.01} value={echo.repeat} format={percent} start={DEFAULT_ECHO.repeat}
-        onChange={(repeat) => onEcho({ ...echo, repeat }, 'repeat')}
-      />
-      <ValueSlider {...common} label="HP Filter" byRatio {...FILTER_HERTZ} step={0.005} value={cuts.lowCut ?? FILTER_HERTZ.min} format={lowFormat} start={FILTER_HERTZ.min} onChange={(lowCut) => onCuts({ lowCut })} />
-      <ValueSlider {...common} label="LP Filter" byRatio {...FILTER_HERTZ} step={0.005} value={cuts.highCut ?? FILTER_HERTZ.max} format={highFormat} start={FILTER_HERTZ.max} onChange={(highCut) => onCuts({ highCut })} />
-    </Column>
-  )
-  const right = (
-    <Column>
-      <ValueSlider {...common} label="Reverb" min={0} max={1} step={0.01} value={reverb.amount} format={percent} onChange={(amount) => onReverb({ ...reverb, amount }, 'amount')} />
-      <Row gap={1}>
-        <Label width={LABEL}>Room</Label>
-        <Dropdown
-          width={14} items={ROOM_ITEMS} value={room?.id ?? ''} placeholder="own"
-          onChange={(id) => onReverb({ ...reverb, ...ROOMS.find((one) => one.id === id)?.room }, 'room')}
-        />
-        <Button onClick={onShare}>For all stems</Button>
-      </Row>
-      <ValueSlider {...common} label="Length" {...REVERB_SECONDS} step={0.1} value={reverb.seconds} format={seconds} start={DEFAULT_REVERB.seconds} onChange={(next) => onReverb({ ...reverb, seconds: next }, 'seconds')} />
-      <ValueSlider {...common} label="Size" {...REVERB_SIZE} step={0.05} value={reverb.size} format={times} start={DEFAULT_REVERB.size} onChange={(size) => onReverb({ ...reverb, size }, 'size')} />
-      <ValueSlider {...common} label="Brightness" {...REVERB_TONE} step={0.01} value={reverb.tone} format={percent} start={DEFAULT_REVERB.tone} onChange={(tone) => onReverb({ ...reverb, tone }, 'tone')} />
-    </Column>
-  )
-  return wide ? <Row gap={2}>{left}{right}</Row> : <>{left}{right}</>
+  const kind = ROOMS.find(({ room: one }) => one.seconds === reverb.seconds && one.size === reverb.size && one.tone === reverb.tone)
+  const makeItems = (knobRows: number): PlateItem[] => [
+    ...(before ? [before(knobRows)] : []),
+    {
+      title: 'Echo', inside: across(2) + 3,
+      content: (
+        <Column>
+          <Row gap={1}>
+            <Label style={LABEL_STYLE}>Time</Label>
+            <Dropdown width={15} items={known.map(({ beats, label }) => ({ id: `${beats}`, label }))} value={`${echo.beats}`} onChange={(id) => onEcho({ ...echo, beats: Number(id) }, 'beats')} />
+          </Row>
+          <Row gap={1}>
+            <Knob rows={knobRows} name="Echo" label="Amount" min={0} max={1} step={0.01} value={echo.amount} format={percent} start={DEFAULT_ECHO.amount} onChange={(amount) => onEcho({ ...echo, amount }, 'amount')} />
+            <Knob
+              rows={knobRows} name="Echo Feedback" label="Feedback" min={0} max={ECHO_REPEAT_MAX} step={0.01} value={echo.repeat} format={percent} start={DEFAULT_ECHO.repeat}
+              onChange={(repeat) => onEcho({ ...echo, repeat }, 'repeat')}
+            />
+          </Row>
+        </Column>
+      ),
+    },
+    {
+      title: 'Reverb', inside: across(4),
+      content: (
+        <Column>
+          <Row gap={1}>
+            <Label style={LABEL_STYLE}>Room</Label>
+            <Dropdown
+              width={14} items={ROOM_ITEMS} value={kind?.id ?? ''} placeholder="own"
+              onChange={(id) => onReverb({ ...reverb, ...ROOMS.find((one) => one.id === id)?.room }, 'room')}
+            />
+            <Button onClick={onShare}>For all stems</Button>
+          </Row>
+          <Row gap={1}>
+            <Knob rows={knobRows} name="Reverb" label="Amount" min={0} max={1} step={0.01} value={reverb.amount} format={percent} start={DEFAULT_REVERB.amount} onChange={(amount) => onReverb({ ...reverb, amount }, 'amount')} />
+            <Knob rows={knobRows} name="Reverb Length" label="Length" {...REVERB_SECONDS} step={0.1} value={reverb.seconds} format={seconds} start={DEFAULT_REVERB.seconds} onChange={(next) => onReverb({ ...reverb, seconds: next }, 'seconds')} />
+            <Knob rows={knobRows} name="Reverb Size" label="Size" {...REVERB_SIZE} step={0.05} value={reverb.size} format={times} start={DEFAULT_REVERB.size} onChange={(size) => onReverb({ ...reverb, size }, 'size')} />
+            <Knob rows={knobRows} name="Reverb Brightness" label="Bright" {...REVERB_TONE} step={0.01} value={reverb.tone} format={percent} start={DEFAULT_REVERB.tone} onChange={(tone) => onReverb({ ...reverb, tone }, 'tone')} />
+          </Row>
+        </Column>
+      ),
+    },
+    {
+      title: 'Filter', inside: across(2),
+      content: (
+        <Column>
+          <Row height={1} />
+          <Row gap={1}>
+            <Knob rows={knobRows} name="LP Filter" label="LP" byRatio {...FILTER_HERTZ} step={0.005} value={cuts.highCut ?? FILTER_HERTZ.max} format={highFormat} start={FILTER_HERTZ.max} onChange={(highCut) => onCuts({ highCut })} />
+            <Knob rows={knobRows} name="HP Filter" label="HP" byRatio {...FILTER_HERTZ} step={0.005} value={cuts.lowCut ?? FILTER_HERTZ.min} format={lowFormat} start={FILTER_HERTZ.min} onChange={(lowCut) => onCuts({ lowCut })} />
+          </Row>
+        </Column>
+      ),
+    },
+  ]
+  const needed = (knobRows: number) => plateRows(makeItems(knobRows), room).length * plateHeight(knobRows)
+  const knobRows = needed(KNOB_ROWS.big) <= rows ? KNOB_ROWS.big : KNOB_ROWS.small
+  // The bar of the scroll box takes a column.
+  const plates = (cols: number) => <Plates items={makeItems(knobRows)} room={cols} height={plateHeight(knobRows) - 2} />
+  return needed(knobRows) > rows ? <Scroll height={rows}>{plates(room - 1)}</Scroll> : <Column>{plates(room)}</Column>
 }

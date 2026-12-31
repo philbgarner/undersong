@@ -1,7 +1,7 @@
 // The screen where stems are put together into one loop: a row for each stem, a column for each bar.
 import { useMemo, useRef, useState } from 'react'
 import type { ListItem } from 'atomic-tui'
-import { Button, Column, Dropdown, Label, Row, Slider, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
+import { Button, Column, Dropdown, Label, Row, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
 import {
   ARRANGEMENT_BARS_MAX, isHeard, setArrangementBars, setHeard, setTrackVolume, usedStems, type Arrangement,
 } from '../../src/synth/index.ts'
@@ -11,6 +11,7 @@ import { usePlayKeys } from './keys.ts'
 import { NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
 import { SaveButton, type Saving } from './SaveButton.tsx'
 import { percent } from './sound.ts'
+import { BeforeTurn, Fader } from './Turnable.tsx'
 import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
 import type { Transport } from './useBench.ts'
 import { useHistory } from './useHistory.ts'
@@ -48,7 +49,7 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
   const { bars } = arrangement
   const { cols } = useGrid()
   const compact = cols < ROOMY_COLS
-  const { change, undo, canUndo } = useHistory(arrangement, props.onChange)
+  const { change, undo, split, canUndo } = useHistory(arrangement, props.onChange)
   const [page, setPage] = useState(0)
   const drag = useRef<Drag | null>(null)
   const drags = useRef(0)
@@ -101,7 +102,7 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
   const waiting = stems.filter(({ id, plays }) => plays !== 'always' && plays !== 'never' && usedStems(arrangement).includes(id))
 
   return (
-    <>
+    <BeforeTurn value={split}>
       <Panel title="Arrangement">
         <Row gap={compact ? 1 : 2}>
           <Button onClick={props.onPlay}>{playing ? ' ■ Stop (Space) ' : ' ► Play (Space) '}</Button>
@@ -133,8 +134,8 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
               return (
                 <Row key={one.id} gap={1}>
                   <Button width={6} onClick={() => change(setHeard(arrangement, track, 0, bars - 1, !isFull))}>{isFull ? 'none' : 'all'}</Button>
-                  <Slider
-                    width={sliderCols} min={0} max={1} step={0.05} value={track.volume} format={percent}
+                  <Fader
+                    name={`Volume of ${stemLabel(one)}`} width={sliderCols - 5} valueWidth={4} min={0} max={1} step={0.01} value={track.volume} format={percent} start={one.volume}
                     onChange={(volume) => change(setTrackVolume(arrangement, one.id, volume), `volume-${one.id}`)}
                   />
                 </Row>
@@ -161,6 +162,6 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
         )}
         <Label>{TIMELINE_HINT}</Label>
       </Below>
-    </>
+    </BeforeTurn>
   )
 }

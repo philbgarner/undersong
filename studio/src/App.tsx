@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CellPainter, ListItem, UiNode } from 'atomic-tui'
 import {
-  Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
+  Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
 import { PRESETS } from '../../src/synth/index.ts'
@@ -9,6 +9,7 @@ import { Dialog, Panel } from './frames.ts'
 import { ArrangementEditor } from './ArrangementEditor.tsx'
 import { EffectsDialog } from './EffectsDialog.tsx'
 import { NumberField } from './NumberField.tsx'
+import { MetalDefs } from './hardware.tsx'
 import { LengthDialog } from './LengthDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
 import { areaList, areasFor, MODE_FADE, arrangementsWith, doubled, hasEffects, isMade, stemLabel, stemSource, withEffects, type BenchStem, type Mode, type Plays } from './bench.ts'
@@ -17,11 +18,12 @@ import { usePlayKeys } from './keys.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
 import { savingOf, type Saving } from './SaveButton.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
+import { Fader } from './Turnable.tsx'
 import { ThemesDialog } from './ThemesDialog.tsx'
 import { useColours, type Colours } from './themes.ts'
 import { useStored } from './useStored.ts'
 import { useTour } from './useTour.ts'
-import { METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
+import { LOOP_VOLUME, METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
 
 const playsItems = (areas: number): ListItem[] => [
   { id: 'always', label: 'always' },
@@ -161,7 +163,10 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
   const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, length: onLength }
   const plays = <Dropdown width={13} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
   const volume = (
-    <Slider width={roomy ? 18 : 24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(next) => onChange({ volume: next })} />
+    <Fader
+      name={`Volume of ${stemLabel(stem)}`} width={roomy ? 13 : 19} valueWidth={4} min={0} max={1} step={0.01} value={stem.volume} format={percent} start={stem.pattern ? LOOP_VOLUME : 1}
+      onChange={(next) => onChange({ volume: next })}
+    />
   )
   const meter = <Meter level={playing ? (live?.level ?? 0) : 0} />
   const state = <Label width={18}>{status(live, playing)}</Label>
@@ -342,8 +347,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const volumeSlider = (
     <Row gap={2}>
       <Label>Volume</Label>
-      <Slider
-        width={22} min={0} max={1} step={0.05} value={volume} format={percent}
+      <Fader
+        name="Volume" width={17} valueWidth={4} min={0} max={1} step={0.01} value={volume} format={percent} start={START_VOLUME}
         onChange={(next) => {
           setVolume(next)
           bench.setVolume(next)
@@ -461,8 +466,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           <Label>Change on the</Label>
           <Dropdown width={13} items={TIMINGS} value={quantize} onChange={(id) => bench.change({ quantize: id as Quantize })} />
           <Label>Fade</Label>
-          <Slider
-            width={roomy ? 30 : 20} min={0} max={4} step={0.01} value={fade} format={seconds}
+          <Fader
+            name="Fade" width={roomy ? 23 : 13} min={0} max={4} step={0.01} value={fade} format={seconds} start={MODE_FADE[mode]}
             onChange={(next) => bench.change({ fade: next })}
           />
         </Row>
@@ -503,6 +508,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
 
   return (
     <Column width="fill" height="fill" align="stretch">
+      <MetalDefs />
       <MenuBar menus={menus} onSelect={run} status={`${name || 'No name'}${bench.unsaved ? ' (not saved)' : ''}`} />
       {roomy && !editor ? panels : <Scroll><Column width="fill" align="stretch">{editor ?? panels}</Column></Scroll>}
       <Tour tour={tour} />

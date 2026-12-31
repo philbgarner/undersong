@@ -1,11 +1,12 @@
 // Cuts a tone out of a sound: a piece so short that, repeated, it is one wave. Any note can be played with it.
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import type { CellPainter, ListItem } from 'atomic-tui'
-import { Button, Checkbox, Draw, Dropdown, Label, Row, Slider, Text, useGrid, useTheme } from 'atomic-tui/react'
+import { Button, Checkbox, Draw, Dropdown, Label, Row, Text, useGrid, useTheme } from 'atomic-tui/react'
 import { cutTone, loudestAt, TONE_SECONDS, toneWave, type Cut, type Tone } from '../../src/synth/index.ts'
 import { Dialog } from './frames.ts'
 import { pickFiles } from './browserFiles.ts'
-import { sliderCols, VALUE_COLS, ValueSlider } from './ValueSlider.tsx'
+import { percent } from './sound.ts'
+import { Fader } from './Turnable.tsx'
 
 /** One channel of a sound, to cut from. */
 export interface Source {
@@ -69,7 +70,7 @@ function Picture({ samples, mark, height, onPick }: { samples: Float32Array; mar
   return (
     <>
       {picture}
-      <Slider width="fill" showValue={false} min={0} max={1} step={0.001} value={mark ?? 0} onChange={onPick} />
+      <Fader name="Where it is cut" width={cols} valueWidth={0} min={0} max={1} step={0.001} value={mark ?? 0} format={percent} onChange={onPick} />
     </>
   )
 }
@@ -147,6 +148,7 @@ export function ToneDialog({ sounds, onLoad, tone: before, onChange, onHear, onU
   const start = cutting?.start ?? 0
   const duration = source ? source.samples.length / source.sampleRate : 0
   const width = Math.min(70, cols - 2)
+  const faderCols = Math.min(40, width - 24)
   return (
     <Dialog
       open title="A tone from your own sound" dim={false} width={width} maxWidth={70} gap={0} buttons={tone ? BUTTONS : WAIT} onClose={onCancel}
@@ -170,14 +172,20 @@ export function ToneDialog({ sounds, onLoad, tone: before, onChange, onHear, onU
           <Picture samples={source.samples} mark={duration > 0 ? start / duration : 0} height={3} onPick={(at) => change({ start: at * duration })} />
           <Label>{tone.cycles > 1 ? `The piece, ${tone.cycles} waves long` : 'The piece'}</Label>
           <Picture samples={wave} height={4} />
-          <ValueSlider
-            label="Exactly" labelWidth={9} width={sliderCols(width - 13 - VALUE_COLS)} min={Math.max(0, start - 0.05)} max={Math.min(duration, start + 0.05)}
-            typed={{ min: 0, max: duration }} step={0.0005} value={start} format={seconds} onChange={(next) => change({ start: next })}
-          />
-          <ValueSlider
-            label="Length" labelWidth={9} width={sliderCols(width - 13 - VALUE_COLS)} {...TONE_SECONDS} step={0.005} byRatio value={cutting.seconds} format={milliseconds}
-            start={START_LENGTH} onChange={(next) => change({ seconds: next })}
-          />
+          <Row gap={1}>
+            <Label width={9}>Exactly</Label>
+            <Fader
+              name="Where it is cut, exactly" width={faderCols} valueWidth={8} min={Math.max(0, start - 0.05)} max={Math.min(duration, start + 0.05)}
+              typed={{ min: 0, max: duration }} step={0.0005} value={start} format={seconds} onChange={(next) => change({ start: next })}
+            />
+          </Row>
+          <Row gap={1}>
+            <Label width={9}>Length</Label>
+            <Fader
+              name="Length" width={faderCols} valueWidth={8} {...TONE_SECONDS} step={0.005} byRatio value={cutting.seconds} format={milliseconds}
+              start={START_LENGTH} onChange={(next) => change({ seconds: next })}
+            />
+          </Row>
           <Row gap={2}>
             <Checkbox value={cutting.fit} onChange={(fit) => change({ fit })}>fit its pitch, if it has one</Checkbox>
             <Button onClick={() => onHear(tone)}>Hear it</Button>

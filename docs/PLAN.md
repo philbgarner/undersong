@@ -15,6 +15,7 @@
    - Chords in the key of a loop, an envelope that can be drawn, and a short piece of any sound as the wave (done).
    - Selecting notes to move, copy and stretch them, and a piano on the computer's keys to try a sound or to
      record a melody while the loop plays to a click with a count-in (done). Not yet: MIDI keyboards.
+   - The synth's front (done): all settings of an instrument as knobs and faders, after the musician's drawing.
    - Effects for single notes, as in a tracker (done). Not yet: a note that plays only in some rounds, or from the middle of a sound.
    - Arrangements (done): stems put together bar by bar, played live, so that a stem of an area comes and goes with it. Not yet: an arrangement in
      another one.
@@ -23,6 +24,5 @@
    version 2 of the project format, which is the only one it reads, and there the map designer chooses which arrangements
    and stems of a piece play on a level.
 6. **Later:** one-shot stingers, tempo changes, effects that change with the area, playing an arrangement by hand.
-   The layout of the synth's settings waits for the musician's design.
 
 Open: the music so far repeats a phrase of 16 s or less four times per file. Shorter files would take a quarter of the memory.

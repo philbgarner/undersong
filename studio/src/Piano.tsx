@@ -1,9 +1,9 @@
 // A piano for the keys of the computer. It is drawn as real graphics, over cells that are kept free for it.
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { unpackColor, type CellPainter, type Color, type UiNode } from 'atomic-tui'
-import { Draw, useInput, useTheme, useTui } from 'atomic-tui/react'
+import { unpackColor, type Color } from 'atomic-tui'
+import { useInput, useTheme } from 'atomic-tui/react'
 import { isTyping, useKeys } from './keys.ts'
+import { Overlay } from './Overlay.tsx'
 import { keyPitch, OCTAVE_DOWN, OCTAVE_UP, PIANO_KEYS, startAt, type PianoKey } from './pianoKeys.ts'
 
 const OCTAVE = 12
@@ -114,59 +114,9 @@ interface PianoProps {
   isKit: boolean
 }
 
-const blank = () => {}
-/** In place of the piano while something is in front of it, as that is drawn over everything in the cells. */
-const covered = (painter: CellPainter) => painter.text(0, 0, 'The piano is behind something. The keys still work.')
-
-/** Whether something is in front of a control, such as a dialog or an open list. */
-function isCovered({ layers }: ReturnType<typeof useTui>, node: UiNode): boolean {
-  let owner: UiNode | null = node
-  while (owner && !owner.layer) owner = owner.parent
-  const { x, y, cols, rows } = node.clip
-  for (let i = 0; i <= 16; i++) {
-    for (let k = 0; k <= 3; k++) {
-      const hit = layers.hitTest(x + Math.round((i * (cols - 1)) / 16), y + Math.round((k * (rows - 1)) / 3))
-      if (hit && hit.layer !== owner?.layer) return true
-    }
-  }
-  return false
-}
-
 export function Piano({ piano, rows, nameOf, isKit }: PianoProps) {
-  const tui = useTui()
   const { colors } = useTheme()
   const labels = useLabels()
-  const place = useRef<UiNode>(null)
-  const [isBehind, setBehind] = useState(false)
-  const frame = useRef<HTMLDivElement>(null)
-
-  // The cells can move at any time, such as when what is around them is scrolled.
-  useEffect(() => {
-    let request = 0
-    const follow = () => {
-      request = requestAnimationFrame(follow)
-      const [node, box] = [place.current, frame.current]
-      if (!node || !box) return
-      const { rect, clip, shown } = node
-      const isSeen = shown && clip.rows > 0 && clip.cols > 0
-      const behind = isSeen && isCovered(tui, node)
-      setBehind(behind)
-      if (!isSeen || behind) {
-        box.style.display = 'none'
-        return
-      }
-      const first = tui.renderer.cellToClient(rect.x, rect.y)
-      const last = tui.renderer.cellToClient(rect.x + rect.cols - 1, rect.y + rect.rows - 1)
-      const [seen, seenEnd] = [tui.renderer.cellToClient(clip.x, clip.y), tui.renderer.cellToClient(clip.x + clip.cols - 1, clip.y + clip.rows - 1)]
-      const [right, bottom] = [last.x + last.width, last.y + last.height]
-      Object.assign(box.style, {
-        display: 'block', left: `${first.x}px`, top: `${first.y}px`, width: `${right - first.x}px`, height: `${bottom - first.y}px`,
-        clipPath: `inset(${seen.y - first.y}px ${right - seenEnd.x - seenEnd.width}px ${bottom - seenEnd.y - seenEnd.height}px ${seen.x - first.x}px)`,
-      })
-    }
-    follow()
-    return () => cancelAnimationFrame(request)
-  }, [tui])
 
   const labelOf = ({ code, label }: Pick<PianoKey, 'code' | 'label'>) => (labels.get(code) ?? label).toUpperCase()
   const press = (key: PianoKey) => (event: React.PointerEvent<SVGElement>) => {
@@ -200,19 +150,13 @@ export function Piano({ piano, rows, nameOf, isKit }: PianoProps) {
   )
   const vars = { '--piano-down': cssOf(colors.accent), '--piano-octave': cssOf(colors.accent), '--piano-ink': cssOf(colors.accentText) }
   return (
-    <>
-      <Draw ref={place} width="fill" height={rows} draw={isBehind ? covered : blank} />
-      {createPortal(
-        <div ref={frame} style={{ position: 'fixed', display: 'none', touchAction: 'none', userSelect: 'none', ...vars } as React.CSSProperties}>
-          <svg role="group" aria-label="Piano" viewBox={`0 0 ${SIZE.width} ${SIZE.height}`} preserveAspectRatio="xMinYMid meet" width="100%" height="100%" fontFamily="system-ui, sans-serif">
-            {!isKit && octave('X', OCTAVE_UP, 1, 4)}
-            {!isKit && octave('Z', OCTAVE_DOWN, -1, 64)}
-            {whites.map(drawKey)}
-            {PIANO_KEYS.filter(({ isBlack }) => isBlack).map(drawKey)}
-          </svg>
-        </div>,
-        document.body,
-      )}
-    </>
+    <Overlay width="fill" height={rows} style={vars as React.CSSProperties}>
+      <svg role="group" aria-label="Piano" viewBox={`0 0 ${SIZE.width} ${SIZE.height}`} preserveAspectRatio="xMinYMid meet" width="100%" height="100%" fontFamily="system-ui, sans-serif">
+        {!isKit && octave('X', OCTAVE_UP, 1, 4)}
+        {!isKit && octave('Z', OCTAVE_DOWN, -1, 64)}
+        {whites.map(drawKey)}
+        {PIANO_KEYS.filter(({ isBlack }) => isBlack).map(drawKey)}
+      </svg>
+    </Overlay>
   )
 }

@@ -1,14 +1,16 @@
-// The settings of an instrument, as sliders. Hearing goes by ratios, so times and frequencies do too: their sliders are from 0 to 1.
+// The settings of an instrument as they are shown, and what else a UI needs to know of sounds.
 import { INSTRUMENT_RANGES, PRESETS, type Instrument, type Pattern } from '../../src/synth/index.ts'
 
 /** The volume of a soft note. */
 export const SOFT = 0.5
 
-type NumberKey = keyof typeof INSTRUMENT_RANGES
+export type NumberKey = keyof typeof INSTRUMENT_RANGES
 
 export interface Setting {
-  key: NumberKey
-  label: string
+  /** By itself, and as it is written under its knob. */
+  name: string
+  short: string
+  /** Hearing goes by ratios, so times and frequencies do too. */
   byRatio: boolean
   /** Of the arrow keys. With `byRatio` a part of the whole way. */
   step: number
@@ -20,30 +22,30 @@ export const time = (value: number) => (value < 1 ? `${Math.round(value * 1000)}
 export const hertz = (value: number) => (value < 1000 ? `${Math.round(value)} Hz` : `${(value / 1000).toFixed(1)} kHz`)
 const semitones = (value: number) => `${Math.round(value * 100) / 100} st`
 
-const setting = (key: NumberKey, label: string, format: Setting['format'], step = 0.01): Setting => ({ key, label, format, step, byRatio: false })
-const byRatio = (key: NumberKey, label: string, format: Setting['format']): Setting => ({ key, label, format, step: 0.005, byRatio: true })
+const setting = (name: string, short: string, format: Setting['format'], step = 0.01): Setting => ({ name, short, format, step, byRatio: false })
+const byRatio = (name: string, short: string, format: Setting['format']): Setting => ({ name, short, format, step: 0.005, byRatio: true })
 
-export const SETTINGS: readonly Setting[] = [
-  setting('volume', 'Volume', percent),
-  setting('second', 'Sub', percent),
-  setting('interval', 'Sub Tune', semitones, 1),
-  setting('detune', 'Detune', (value) => `${Math.round(value)} cents`, 1),
-  setting('noise', 'Noise', percent),
-  setting('metal', 'Metal', percent),
-  byRatio('attack', 'Attack', time),
-  byRatio('decay', 'Decay', time),
-  setting('sustain', 'Sustain', percent),
-  byRatio('release', 'Release', time),
-  byRatio('cutoff', 'LP Filter', hertz),
-  byRatio('lowCut', 'HP Filter', hertz),
-  setting('resonance', 'Filter Res', percent),
-  setting('sweep', 'Filter Env Amt', (value) => `${value.toFixed(1)} oct`, 0.1),
-  byRatio('sweepTime', 'Filter Env Decay', time),
-  setting('drop', 'Pitch Env Amt', semitones, 1),
-  byRatio('dropTime', 'Pitch Env Decay', time),
-  setting('wobble', 'Vibrato', semitones),
-  byRatio('wobbleRate', 'Vibrato Speed', (value) => `${value.toFixed(1)} Hz`),
-]
+export const SETTINGS: Readonly<Record<NumberKey, Setting>> = {
+  second: setting('Sub', 'Sub', percent),
+  interval: setting('Sub Tune', 'Sub Tune', semitones, 1),
+  detune: setting('Detune', 'Detune', (value) => `${Math.round(value)} cents`, 1),
+  metal: setting('Metal', 'Metal', percent),
+  noise: setting('Noise', 'Noise', percent),
+  volume: setting('Volume', 'Vol', percent),
+  attack: byRatio('Attack', 'A', time),
+  decay: byRatio('Decay', 'D', time),
+  sustain: setting('Sustain', 'S', percent),
+  release: byRatio('Release', 'R', time),
+  cutoff: byRatio('LP Filter', 'LP', hertz),
+  lowCut: byRatio('HP Filter', 'HP', hertz),
+  resonance: setting('Filter Res', 'Res', percent),
+  sweep: setting('Filter Env Amt', 'Env Amt', (value) => `${value.toFixed(1)} oct`, 0.1),
+  sweepTime: byRatio('Filter Env Decay', 'Decay', time),
+  drop: setting('Pitch Env Amt', 'Env Amt', semitones, 1),
+  dropTime: byRatio('Pitch Env Decay', 'Decay', time),
+  wobble: setting('Vibrato', 'Vibrato', semitones),
+  wobbleRate: byRatio('Vibrato Speed', 'Speed', (value) => `${value.toFixed(1)} Hz`),
+}
 
 /** What each unit is of the value itself. */
 const UNITS: Readonly<Record<string, number>> = { '%': 0.01, ms: 0.001, s: 1, hz: 1, khz: 1000, st: 1, cents: 1, oct: 1, x: 1 }
@@ -58,29 +60,10 @@ export function readValue(typed: string, shown: string): number | null {
   return size === undefined ? null : Number(digits.replace(',', '.')) * size
 }
 
-const clamp = (value: number, key: NumberKey) => Math.min(INSTRUMENT_RANGES[key].max, Math.max(INSTRUMENT_RANGES[key].min, value))
-
-/** Where a slider from 0 to 1 is for a value. */
-export function toSlider({ key, byRatio }: Pick<Setting, 'key' | 'byRatio'>, value: number): number {
-  const { min, max } = INSTRUMENT_RANGES[key]
-  return byRatio ? Math.log(value / min) / Math.log(max / min) : (value - min) / (max - min)
-}
-
-export function fromSlider({ key, byRatio }: Pick<Setting, 'key' | 'byRatio'>, at: number): number {
-  const { min, max } = INSTRUMENT_RANGES[key]
-  return clamp(byRatio ? min * (max / min) ** at : min + (max - min) * at, key)
-}
-
 /** The instrument as its preset has it. */
 export function presetInstrument({ preset }: Pattern, drum: number): Instrument | undefined {
   const sound = PRESETS.find(({ id }) => id === preset)?.sound
   return sound?.drums?.[drum]?.instrument ?? sound?.instrument
-}
-
-/** Another length: how it falls and how it fades out change together, in the measure that the preset has. */
-export function withLength(instrument: Instrument, preset: Instrument | undefined, decay: number): Partial<Instrument> {
-  const base = preset ?? instrument
-  return { decay: clamp(decay, 'decay'), release: clamp((base.release * decay) / base.decay, 'release') }
 }
 
 /** The volume of a note over time, in four numbers. */

@@ -13,7 +13,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Make your own',
-    text: 'File > New loop (N) asks for a sound, then shows a grid. Pencil (B) adds notes, Arrow (V) selects and moves them. "chords" builds a progression: press 1 to 7. The tabs below have the sound, its effects, and a piano: play it with A to L. Done brings you back; Edit > Notes opens it again.',
+    text: 'File > New loop (N) asks for a sound, then shows a grid. Pencil (B) adds notes, Arrow (V) selects and moves them. "chords" builds a progression: press 1 to 7. The tabs below have the synth, its effects, and a piano: play it with A to L. Done brings you back; Edit > Notes opens it again.',
   },
   {
     title: 'Set the time',
@@ -21,7 +21,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Choose where stems play',
-    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. "+ Area" adds more areas. Click a name to change it. The slider is its volume. Edit > Effects adds echo and reverb.',
+    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem. "+ Area" adds more areas. Click a name to change it. The fader is its volume. Edit > Effects adds echo and reverb.',
   },
   {
     title: 'Play and trigger',
