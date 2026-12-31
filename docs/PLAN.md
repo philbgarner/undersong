@@ -13,7 +13,8 @@
    - Low cut and high cut (done): two filters per stem, which arrangements use too.
    - A synth in the library and a note grid in the studio (done): its loops are ordinary stems. The presets still need a composer's ear.
    - Chords in the key of a loop, an envelope that can be drawn, and a short piece of any sound as the wave (done).
-   - Selecting notes to move, copy and stretch them, and a piano on the computer's keys to try a sound (done). Not yet: recording what is played.
+   - Selecting notes to move, copy and stretch them, and a piano on the computer's keys to try a sound or to
+     record a melody while the loop plays (done). Not yet: a count-in or a click to play to, and MIDI keyboards.
    - Effects for single notes, as in a tracker (done). Not yet: a note that plays only in some rounds, or from the middle of a sound.
    - Arrangements (done): stems put together bar by bar, played live, so that a stem of an area comes and goes with it. Not yet: an arrangement in
      another one.

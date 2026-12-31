@@ -585,9 +585,12 @@ export function useBench() {
 }
 
 /** The beats played so far, counted from the start of the loop, or null when nothing plays. */
-export function playedBeats(beatsPerBar: number): number | null {
-  const { position, bars } = engine.snapshot()
-  return position && (position.loop * bars + position.bar) * beatsPerBar + position.beat + position.phase
+export const playedBeats = (beatsPerBar: number): number | null => playedNow(beatsPerBar).beats
+
+/** The same, with the time by the clock of the audio. */
+export function playedNow(beatsPerBar: number): { beats: number | null; time: number } {
+  const { position, bars, time } = engine.snapshot()
+  return { beats: position && (position.loop * bars + position.bar) * beatsPerBar + position.beat + position.phase, time }
 }
 
 export interface LiveStem {

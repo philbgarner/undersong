@@ -25,6 +25,7 @@ import { ENVELOPES, hertz, percent, presetInstrument, SOFT, time, withLength } f
 import { ToneDialog, type Source, type SourceChoice } from './ToneDialog.tsx'
 import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
 import { useStep, type Transport } from './useBench.ts'
+import { useRecorder } from './useRecorder.ts'
 import { useHistory } from './useHistory.ts'
 import { useStored } from './useStored.ts'
 import { sliderCols, VALUE_COLS, ValueSlider } from './ValueSlider.tsx'
@@ -157,6 +158,8 @@ export function LoopEditor(props: LoopEditorProps) {
   const [shownNotes, setShownNotes] = useStored('all-notes', ['on', 'off'], 'on')
   const all = shownNotes === 'on'
   const [tab, setTab] = useState('sound')
+  /** What the piano plays is written into the loop. Only while the piano is on the screen, so that it can't be forgotten. */
+  const [isRecording, setRecording] = useState(false)
   const [tool, setTool] = useState<'pencil' | 'arrow'>('pencil')
   const [picked, setPicked] = useState<readonly NoteSpot[]>([])
   const [hold, setHold] = useState<Hold | null>(null)
@@ -199,11 +202,19 @@ export function LoopEditor(props: LoopEditorProps) {
   const to = Math.min(total, from + perPage)
   const cell = clamp(Math.floor(room / perPage), 1, CELL_MAX)
 
+  const { range, caret } = props.transport
+  const marked = range && { from: Math.round(range.from * stepsPerBeat), to: Math.min(total, Math.round(range.to * stepsPerBeat)) }
+  const recorder = useRecorder({
+    isOn: isRecording && playing, bpm, beatsPerBar, stepsPerBeat, total, part: marked ?? { from: 0, to: total }, isDrums,
+    onWrite: (played, round) => change(played.filter((note) => note.step < total).reduce(putNote, pattern), round),
+  })
+  const seenNotes = useMemo(() => recorder.notes.reduce(putNote, pattern).notes, [recorder.notes, pattern])
+
   const canPaste = clip !== null && clip.isDrums === isDrums
   const ghost = useMemo(() => (clip && canPaste && ghostAt ? placeClip(pattern, clip, ghostAt, bench) : null), [pattern, clip, canPaste, ghostAt, bench])
   const isPasting = ghost !== null
   // Notes from another key can be on rows that aren't there yet.
-  const rows = useMemo(() => rowsOf(pattern, all, isPasting && clip ? clip.notes : []), [pattern, all, isPasting, clip])
+  const rows = useMemo(() => rowsOf(pattern, all, isPasting && clip ? clip.notes : recorder.notes), [pattern, all, isPasting, clip, recorder.notes])
   const wide = cols >= WIDE_COLS
   const compact = cols < 100 || screenRows < 30
   const tabsLeast = compact ? TAB_ROWS.compact : wide ? TAB_ROWS.wide : TAB_ROWS.high
@@ -213,6 +224,14 @@ export function LoopEditor(props: LoopEditorProps) {
   const scroll = (by: number) => {
     const next = rows[clamp(lowest + by, 0, rows.length - height)]
     if (next && !isDrums) setLow(next.pitch)
+  }
+
+  /** Scrolls no further than it has to. */
+  const showPitch = (pitch: number) => {
+    const at = rows.findIndex((row) => row.pitch >= pitch)
+    if (isDrums || at < 0 || (at >= lowest && at < lowest + height)) return
+    const next = rows[at < lowest ? at : at - height + 1]
+    if (next) setLow(next.pitch)
   }
 
   const effectSteps = isDrums ? stepsPerBeat : 0
@@ -269,6 +288,11 @@ export function LoopEditor(props: LoopEditorProps) {
   }
   const lengthen = (by: number) => change(resizeNotes(pattern, chosen, by, bench).pattern, 'lengthen')
   const removeChosen = () => change(removeNotes(pattern, chosen))
+  /** The notes that begin in the marked part, as a copy of it has them. */
+  const markedNotes = marked ? notes.filter((note) => note.step >= marked.from && note.step < marked.to) : []
+  // Notes that are chosen come before a part that is marked.
+  const removeSome = () => (hasChosen ? removeChosen() : change(removeNotes(pattern, markedNotes)))
+  const canRemove = hasChosen || (markedNotes.length > 0 && !isPasting)
   useShortcut('b', () => setMouse('pencil'), { enabled: !isPasting })
   useShortcut('v', () => setMouse('arrow'), { enabled: !isPasting })
   useShortcut('ArrowLeft', () => nudge(-1, 0), { enabled: hasChosen })
@@ -277,8 +301,8 @@ export function LoopEditor(props: LoopEditorProps) {
   useShortcut('ArrowDown', () => nudge(0, -1), { enabled: hasChosen })
   useShortcut('Shift+ArrowLeft', () => lengthen(-1), { enabled: hasChosen && !isDrums })
   useShortcut('Shift+ArrowRight', () => lengthen(1), { enabled: hasChosen && !isDrums })
-  useShortcut('Delete', removeChosen, { enabled: hasChosen })
-  useShortcut('Backspace', removeChosen, { enabled: hasChosen })
+  useShortcut('Delete', removeSome, { enabled: canRemove })
+  useShortcut('Backspace', removeSome, { enabled: canRemove })
   useShortcut('Escape', () => setPicked([]), { enabled: hasChosen })
   useShortcut('Ctrl+A', () => {
     setMouse('arrow')
@@ -291,13 +315,20 @@ export function LoopEditor(props: LoopEditorProps) {
     drums: drums?.length ?? null, low: PRESETS.find(({ id }) => id === pattern.preset)?.low ?? 60,
     onHold: (pitch) => {
       const sound = drums?.[pitch]?.instrument ?? pattern.instrument
-      return sound ? props.onHold(sound, drums?.[pitch]?.pitch ?? pitch) : () => {}
+      if (!sound) return () => {}
+      // First, as making the sound can take a moment.
+      const written = recorder.begin(pitch)
+      if (isRecording && playing) showPitch(pitch)
+      const silence = props.onHold(sound, drums?.[pitch]?.pitch ?? pitch)
+      return () => {
+        written()
+        silence()
+      }
     },
   })
+  useShortcut('r', () => setRecording(!isRecording), { enabled: tab === 'keys' })
 
-  const { range, caret } = props.transport
-  const marked = range && { from: Math.round(range.from * stepsPerBeat), to: Math.min(total, Math.round(range.to * stepsPerBeat)) }
-  const canCopyPart = marked !== null && notes.some((note) => note.step >= marked.from && note.step < marked.to)
+  const canCopyPart = markedNotes.length > 0
   const canCopy = hasChosen || canCopyPart
   const copy = () => {
     // Notes that are chosen come before a part that is marked.
@@ -580,8 +611,14 @@ export function LoopEditor(props: LoopEditorProps) {
   }
   const copyHint = isPasting ? 'Arrow keys move it. Esc: cancel.'
     : hasChosen ? 'Copy takes the selected notes.'
-    : canCopy ? 'Copy takes the marked part.'
+    : canCopy ? 'Copy takes the marked part. Del removes its notes.'
     : `${TIMELINE_HINT} Copy takes that part.`
+  const keysHint = (): string => {
+    if (isRecording && playing) return compact ? 'What you play is written.' : 'What you play is written into the loop, on the nearest steps. Undo takes back one round.'
+    if (isRecording) return compact ? 'Space: start.' : 'Press Space to start the loop, and play along.'
+    if (compact) return isDrums ? 'Each key is a drum.' : 'Z and X: octave.'
+    return `${isDrums ? 'Each key is a drum.' : 'Z and X go an octave down and up.'} Play along to rehearse. Record writes what you play into the loop.`
+  }
   // What the notes leave free makes the piano bigger.
   const tabRows = tabsLeast + clamp(screenRows - AROUND - tabsLeast - height - (mode === 'chords' ? 5 : 0), 0, 3)
   const drumPicker = isDrums && <Dropdown width={13} items={drumItems} value={`${drum}`} onChange={(id) => setDrum(Number(id))} />
@@ -605,7 +642,10 @@ export function LoopEditor(props: LoopEditorProps) {
           <TextField width={compact ? 14 : 24} maxLength={60} placeholder={stemSource(stem)} value={stem.name} onChange={props.onRename} />
           <Checkbox value={props.withOthers} onChange={props.onWithOthers}>{compact ? 'with others' : 'with the other stems'}</Checkbox>
           <Spacer />
-          <Button onClick={props.onDone}> Done </Button>
+          <Button onClick={() => {
+            recorder.finish()
+            props.onDone()
+          }}> Done </Button>
         </Row>
         <Row gap={1}>
           <Label>Bars</Label>
@@ -643,7 +683,7 @@ export function LoopEditor(props: LoopEditorProps) {
         playing={playing} {...props.transport} onShow={(at) => setPage(Math.floor(at / perPage))} isHeld={() => drag.current !== null || hold !== null || isPasting}
       >
         <NoteGrid
-          rows={shown} notes={notes} from={from} to={to} cell={cell} stepsPerBeat={stepsPerBeat} stepsPerBar={perBar} isDrums={isDrums}
+          rows={shown} notes={seenNotes} from={from} to={to} cell={cell} stepsPerBeat={stepsPerBeat} stepsPerBar={perBar} isDrums={isDrums}
           onPress={press} onDrag={move} onRelease={release} onScroll={scroll} onStretch={stretch}
           ghost={ghost ?? undefined} chosen={chosen} box={box} onHover={holdGhostAt} tipOf={noteTip}
         />
@@ -685,7 +725,10 @@ export function LoopEditor(props: LoopEditorProps) {
         </Row>
       </Below>
       <Panel width="fill">
-        <Tabs value={tab} onChange={setTab} width="fill" height={tabRows}>
+        <Tabs value={tab} onChange={(next) => {
+          setTab(next)
+          setRecording(false)
+        }} width="fill" height={tabRows}>
           <Tab id="sound" label=" Sound ">
             <Row gap={1}>
               <Dropdown width={15} items={presetItems} value={pattern.preset ?? ''} placeholder="Own sound" onChange={setPreset} />
@@ -749,7 +792,10 @@ export function LoopEditor(props: LoopEditorProps) {
           </Tab>
           <Tab id="keys" label=" Keys ">
             <Piano piano={piano} rows={tabRows - 3} isKit={isDrums} nameOf={(key) => pianoName(key, piano.start, drums?.length ?? null, nameOfPitch)} />
-            <Label>{isDrums ? 'Each key is a drum.' : compact ? 'Z and X: octave.' : 'Several at once work too. Z and X go an octave down and up. The keys play on every tab.'}</Label>
+            <Row gap={1}>
+              <Button style={isRecording ? active : undefined} onClick={() => setRecording(!isRecording)}>{isRecording ? ' ● Recording (R) ' : ' ○ Record (R) '}</Button>
+              <Label>{keysHint()}</Label>
+            </Row>
           </Tab>
         </Tabs>
       </Panel>
