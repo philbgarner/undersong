@@ -1,7 +1,7 @@
 // A composition is a stem that plays other stems, each in its own bars. It is played live: every track is a voice of its
 // own, so it can also wait for a state, such as that of an area. What is worked out here, the engine plays.
 import { FILTER_HERTZ } from './limits.ts'
-import { activeStates, resolveMix, resolveSection, type Direction } from './director.ts'
+import { activeStates, direct, NO_DIRECTION, resolveMix, resolveSection, type Direction } from './director.ts'
 import type { Composition, Cue, Rule, Stem } from './types.ts'
 
 export const COMPOSITION_BARS_MAX = 64
@@ -93,6 +93,32 @@ export function resolvePlayed(cue: Cue, played: readonly PlayedStem[], direction
     })
     return [id, isTaken ? 0 : (mix.get(id) ?? 0)]
   }))
+}
+
+/** A sound that is heard, for an editor to show or measure. */
+export interface HeardSound {
+  /** The stem it is, also when a composition plays it. */
+  stem: string
+  assetId: string
+  /** With the stem's own volume, or that of the composition and its track. */
+  volume: number
+  /** In a composition: the bars it is heard in, out of `of`. */
+  bars?: readonly number[]
+  of?: number
+}
+
+/** What is heard after these events, each with its id, once every fade is over. */
+export function heardSounds(cue: Cue, events: readonly (readonly [event: string, id?: string])[] = []): HeardSound[] {
+  const direction = events.reduce((before, [event, id]) => direct(cue, before, event, id).direction, NO_DIRECTION)
+  const played = playedStems(cue)
+  const volumes = resolvePlayed(cue, played, direction)
+  const section = resolveSection(cue, direction)
+  return played.flatMap((one) => {
+    const volume = one.volume * (volumes.get(one.id) ?? 0)
+    if (volume === 0 || (one.section !== undefined && one.section !== section)) return []
+    const { track, assetId } = one
+    return [{ stem: track?.stem ?? one.id, assetId, volume, ...(track ? { bars: track.bars, of: track.of } : {}) }]
+  })
 }
 
 /** Whether a rule decides about a played stem, and not only about others. */

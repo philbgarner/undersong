@@ -108,6 +108,42 @@ export function removeRule(cue: Cue, id: string): Cue {
   return { ...cue, rules: cue.rules.filter((rule) => rule.id !== id) }
 }
 
+/**
+ * The cue with only these stems and compositions, for a place that wants just a part of the music. They still follow the events.
+ * One that nothing would start plays from the beginning. What a chosen composition plays is heard in it, but not by itself. With
+ * none that the cue has, it stays as it is.
+ */
+export function chooseStems(cue: Cue, chosen: Iterable<string>): Cue {
+  const wanted = new Set(chosen)
+  const picked = cue.stems.filter(({ id }) => wanted.has(id))
+  if (picked.length === 0) return cue
+  const reached = cue.states.filter(({ id }) => id === cue.initial || cue.rules.some((rule) => rule.state === id))
+  const isStarted = ({ id, section }: Stem) =>
+    reached.some((state) => (section === undefined || state.section === section) && (state.mix[id] ?? (section === undefined ? 0 : 1)) > 0)
+  const started = new Set(picked.filter(isStarted).map(({ id }) => id))
+  const inside = new Set(picked.flatMap(({ composition }) => composition?.tracks.map(({ stem }) => stem) ?? []))
+  const stems = cue.stems.filter(({ id }) => wanted.has(id) || inside.has(id)).map((stem): Stem => {
+    const { section, ...rest } = stem
+    return section === undefined || started.has(stem.id) ? stem : rest
+  })
+  const sections = (cue.sections ?? []).filter(({ id }) => stems.some((stem) => stem.section === id))
+  const states = cue.states.map(({ section, mix, ...rest }) => ({
+    ...rest,
+    mix: Object.fromEntries(Object.entries(mix).filter(([id]) => started.has(id))),
+    ...(section !== undefined && sections.some(({ id }) => id === section) ? { section } : {}),
+  }))
+  const next: Cue = { ...cue, stems, states, ...(cue.sections ? { sections } : {}) }
+  const others = picked.filter(({ id }) => !started.has(id))
+  if (others.length === 0) return next
+  const base = states.some(({ id }) => id === cue.initial) ? next : withFirstState(next)
+  return others.reduce((before, { id }) => setStateVolume(before, base.initial as string, id, 1), base)
+}
+
+function withFirstState(cue: Cue): Cue {
+  const id = uniqueId('always', ids(cue.states))
+  return { ...addState(cue, { id, name: 'Always' }), initial: id }
+}
+
 function without(mix: MixState['mix'], id: string): MixState['mix'] {
   return Object.fromEntries(Object.entries(mix).filter(([key]) => key !== id))
 }

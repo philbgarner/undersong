@@ -88,6 +88,9 @@ cue = addStem(cue, {
 - Two compositions that play together both play a stem that they share.
 - A track has a volume of its own, and the stem's filters, echo and reverb. Those of the composition work on all of it.
 - A composition can't play another one.
+- `chooseStems(cue, ['tide', 'whistle'])` gives the cue with only those, for a level that wants just a part of the music. They still
+  follow the events, and one that nothing would start plays from the beginning.
+- `heardSounds(cue, [['enter', '1']])` tells what is heard after these events, and how loud.
 
 ## Making loops
 

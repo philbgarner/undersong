@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { barGate, concerns, playedStems, resolvePlayed } from './composition.ts'
+import { barGate, concerns, heardSounds, playedStems, resolvePlayed } from './composition.ts'
 import { direct, NO_DIRECTION } from './director.ts'
-import { addRule, addState, addStem, createCue, removeState, removeStem } from './ops.ts'
+import { addRule, addSection, addState, addStem, chooseStems, createCue, removeState, removeStem } from './ops.ts'
 import { parseProject, serializeProject } from './project.ts'
 import type { Cue } from './types.ts'
 import { validateCue } from './validate.ts'
@@ -78,4 +78,43 @@ it('opens and closes a track just before the bar line', () => {
   const part = gate(3, 2)
   expect([0, 500, 1000, 1990].map((i) => part[i])).toEqual([1, 1, 0, 0])
   expect(part[1999]).toBeCloseTo(0.8)
+})
+
+describe('choosing stems', () => {
+  const heard = (cue: Cue, ...areas: string[]) => heardSounds(cue, areas.map((area) => ['enter', area] as const)).map(({ stem, bars }) => (bars ? `(${stem})` : stem))
+
+  it('plays only those, and they still wait for their area', () => {
+    const mix = chooseStems(tide(), ['tide'])
+    expect(validateCue(mix)).toEqual([])
+    expect([heard(mix), heard(mix, '1')]).toEqual([['(pad)'], ['(rain)', '(pad)']])
+    const alone = chooseStems(tide(), ['rain', 'whistle'])
+    expect(alone.stems.map(({ id }) => id)).toEqual(['rain', 'whistle'])
+    // Nothing starts the whistle, so it plays from the beginning.
+    expect([heard(alone), heard(alone, '1')]).toEqual([['whistle'], ['rain', 'whistle']])
+    expect(heardSounds(tide(), [['enter', '1']])[0]).toEqual({ stem: 'rain', assetId: 'rain', volume: 0.4, bars: [0, 1, 2, 3], of: 4 })
+  })
+
+  it('leaves the cue alone without any', () => {
+    const cue = tide()
+    expect([chooseStems(cue, []), chooseStems(cue, ['gone'])]).toEqual([cue, cue])
+  })
+
+  it('works on whole loops: an area whose loop is left out changes nothing', () => {
+    let cue = createCue()
+    for (const id of ['base', 'one', 'spare']) {
+      cue = addSection(cue, { id, name: id, bars: 2 })
+      cue = addStem(cue, { name: id, assetId: id, section: id })
+      if (id !== 'spare') cue = addState(cue, { name: id, section: id })
+    }
+    cue = addRule({ ...cue, initial: 'base' }, { on: 'enter', off: 'leave', target: '1', state: 'one' })
+    const only = (...stems: string[]) => {
+      const next = chooseStems(cue, stems)
+      expect(validateCue(next)).toEqual([])
+      return [heard(next), heard(next, '1')]
+    }
+    expect(only('base')).toEqual([['base'], ['base']])
+    expect(only('one')).toEqual([[], ['one']])
+    expect(only('base', 'spare')).toEqual([['base', 'spare'], ['base', 'spare']])
+    expect(heard(chooseStems({ ...cue, initial: undefined } as unknown as Cue, ['spare']))).toEqual(['spare'])
+  })
 })
