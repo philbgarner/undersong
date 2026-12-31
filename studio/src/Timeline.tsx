@@ -1,6 +1,6 @@
 // The panel around a grid of steps. Its top edge is a ruler: a click there sets where the music plays from, and dragging
 // chooses a part to repeat. Both are shown in a layer of their own, over everything in the panel.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { defineControl, withAlpha, type Color, type ControlView } from 'atomic-tui'
 import { Column, controlComponent, Label, Row, Stack } from 'atomic-tui/react'
 import type { BeatRange } from '../../src/index.ts'
@@ -30,6 +30,8 @@ interface MarksProps extends Ruler {
   range: { from: number; to: number } | null
   onPick(step: number): void
   onRange(from: number, to: number): void
+  /** The mouse button went down on the ruler, or came up again. */
+  onHold(held: boolean): void
 }
 interface MarksState {
   /** The columns where the mouse went down and where it is now. */
@@ -101,12 +103,16 @@ const marks = defineControl<MarksProps, MarksState, MarksStyle>({
     if (event.type === 'down') {
       if (event.button !== 0 || event.y !== 0) return false
       c.setState({ drag: { from: col, to: col } })
+      c.props.onHold(true)
       return true
     }
     if (!drag) return false
     if (event.type === 'move') c.setState({ drag: { ...drag, to: col } })
-    else if (event.type === 'cancel') c.setState({ drag: null })
-    else if (event.type === 'up') {
+    else if (event.type === 'cancel') {
+      c.setState({ drag: null })
+      c.props.onHold(false)
+    } else if (event.type === 'up') {
+      c.props.onHold(false)
       const range = dragged(c)
       c.setState({ drag: null })
       if (range) c.props.onRange(range.from, range.to)
@@ -130,10 +136,14 @@ interface TimelineProps extends Ruler {
   range: BeatRange | null
   onSeek(beat: number): void
   onRange(range: BeatRange): void
+  /** Turns to the page with this step, to go along with the playhead. */
+  onShow(step: number): void
+  /** Whether something is being dragged in the grid, so that it has to stay where it is. */
+  isHeld(): boolean
   children: ReactNode
 }
 
-export function Timeline({ title, beatsPerBar, stepsPerBeat, total, playing, caret, range, onSeek, onRange, children, ...ruler }: TimelineProps) {
+export function Timeline({ title, beatsPerBar, stepsPerBeat, total, playing, caret, range, onSeek, onRange, onShow, isHeld, children, ...ruler }: TimelineProps) {
   const { from, to, cell } = ruler
   const [played, setPlayed] = useState<number | null>(null)
   const columnOf = (beats: number) => {
@@ -141,13 +151,27 @@ export function Timeline({ title, beatsPerBar, stepsPerBeat, total, playing, car
     // A caret on a step is in its first column, also after rounding.
     return step >= from && step < to ? Math.floor((step - from) * cell + 1e-6) : null
   }
+  const isRulerHeld = useRef(false)
+  const wasPlaying = useRef(false)
+  const turnTo = useEffectEvent((step: number) => {
+    if (!isRulerHeld.current && !isHeld()) onShow(step)
+  })
   useEffect(() => {
-    if (!playing) return
+    if (!playing) {
+      wasPlaying.current = false
+      return
+    }
+    // Who turns to another page while it plays wants to see that one. The grid goes along again once the playhead gets there.
+    let isFollowing = !wasPlaying.current
+    wasPlaying.current = true
     let frame = 0
     const look = () => {
       const beats = playedBeats(beatsPerBar)
       const step = beats === null ? null : (beats * stepsPerBeat) % total
-      setPlayed(step === null || step < from || step >= to ? null : Math.floor((step - from) * cell + 1e-6))
+      const isShown = step !== null && step >= from && step < to
+      setPlayed(isShown ? Math.floor((step - from) * cell + 1e-6) : null)
+      if (isShown) isFollowing = true
+      else if (step !== null && isFollowing) turnTo(step)
       frame = requestAnimationFrame(look)
     }
     look()
@@ -160,6 +184,7 @@ export function Timeline({ title, beatsPerBar, stepsPerBeat, total, playing, car
       <TimelineMarks
         {...ruler} caret={playing ? played : columnOf(caret)}
         range={range && { from: Math.round(range.from * stepsPerBeat), to: Math.round(range.to * stepsPerBeat) }}
+        onHold={(held) => (isRulerHeld.current = held)}
         onPick={(step) => onSeek(step / stepsPerBeat)}
         onRange={(first, last) => onRange({ from: first / stepsPerBeat, to: last / stepsPerBeat })}
       />

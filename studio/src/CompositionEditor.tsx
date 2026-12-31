@@ -111,7 +111,7 @@ export function CompositionEditor(props: CompositionEditorProps) {
       </Panel>
       <Timeline
         title={compact ? 'Stems' : 'Stems and bars'} left={labelCols} from={from} to={to} cell={cell} beatsPerBar={bench.beatsPerBar}
-        stepsPerBeat={1 / bench.beatsPerBar} total={bars} playing={playing} {...props.transport}
+        stepsPerBeat={1 / bench.beatsPerBar} total={bars} playing={playing} {...props.transport} onShow={(at) => setPage(Math.floor(at / perPage))} isHeld={() => drag.current !== null}
       >
         <Row>
           <Label width={labelCols}>Bar</Label>

@@ -127,6 +127,19 @@ export const withDurations = (bench: Bench): Bench => ({
   }),
 })
 
+/** Adds a copy of a stem right below it, with a name of its own. Its audio needs the new id too. */
+export function withCopy(bench: Bench, id: string, copyId: string): Bench {
+  const at = bench.stems.findIndex((stem) => stem.id === id)
+  const stem = bench.stems[at]
+  if (!stem) return bench
+  const names = new Set(bench.stems.map(stemLabel))
+  // "Bass" and "Bass 2" both lead to "Bass 3".
+  const base = stemLabel(stem).replace(/\.\w+$/, '').replace(/ \d+$/, '')
+  let n = 2
+  while (names.has(`${base} ${n}`)) n++
+  return { ...bench, stems: [...bench.stems.slice(0, at + 1), { ...stem, id: copyId, name: `${base} ${n}` }, ...bench.stems.slice(at + 1)] }
+}
+
 /** The compositions that play a stem somewhere. */
 export const compositionsWith = ({ stems }: Pick<Bench, 'stems'>, id: string) =>
   stems.filter(({ composition }) => composition && usedAssets(composition).includes(id))

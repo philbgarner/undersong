@@ -7,7 +7,7 @@ import {
 import { createComposition, createPattern, renderNote, type Composition, type Instrument, type Pattern, type Preset } from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
 import {
-  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, stemLabel, withDurations, withoutStem, type Area, type Bench,
+  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, stemLabel, withCopy, withDurations, withoutStem, type Area, type Bench,
   type BenchStem,
 } from './bench.ts'
 import { demoLoops } from './demoLoops.ts'
@@ -211,6 +211,28 @@ export function useBench() {
       }
     })
     setLoading(false)
+  }
+
+  async function copyStem(id: string) {
+    const stem = bench.stems.find((one) => one.id === id)
+    if (!stem) return
+    const copyId = uniqueId(stemLabel(stem), bench.stems.map((one) => one.id))
+    // What is made here is made again for the copy. A file is shared.
+    if (!isMade(stem)) {
+      const blob = sources.get(id)
+      if (!blob) return
+      setLoading(true)
+      try {
+        await engine.setAudio(copyId, blob)
+        sources.set(copyId, blob)
+      } catch (error) {
+        log.add(`${stemLabel(stem)} can't be copied: ${inWords(error)}`, WARNING)
+        return
+      } finally {
+        setLoading(false)
+      }
+    }
+    setBench((old) => withCopy(old, id, copyId))
   }
 
   /** Empties the engine, for another project. */
@@ -425,6 +447,8 @@ export function useBench() {
       const [id] = addLoops([{ name: uniqueFileName(preset.name, names), pattern }])
       if (id) show(id)
     },
+
+    copyStem: (id: string) => void copyStem(id),
 
     removeStem(id: string) {
       engine.removeAudio(id)

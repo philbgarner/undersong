@@ -149,6 +149,7 @@ interface StemRowProps {
   roomy: boolean
   loading: boolean
   onChange(part: Partial<BenchStem>): void
+  onCopy(): void
   onRemove(): void
   onEdit(): void
   onEffects(): void
@@ -156,10 +157,10 @@ interface StemRowProps {
 }
 
 /** From here on there is room for a stem and its instrument in one row. */
-const ONE_ROW_COLS = 118
+const ONE_ROW_COLS = 127
 
 /** One row, or two where there is no room for that. */
-function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemove, onEdit, onEffects, onSave }: StemRowProps) {
+function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy, onRemove, onEdit, onEffects, onSave }: StemRowProps) {
   const [menu, setMenu] = useState(false)
   const opener = useRef<UiNode>(null)
   const items = useMemo<ListItem[]>(
@@ -191,6 +192,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemo
       <Menu open={menu} anchor={opener} items={items} onSelect={(id) => actions[id]?.()} onClose={() => setMenu(false)} />
     </>
   )
+  const copy = <Button disabled={loading} onClick={onCopy}>Dupl</Button>
   const remove = <Button onClick={onRemove}>x</Button>
   if (roomy) {
     return (
@@ -202,6 +204,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemo
         {meter}
         {state}
         {edit}
+        {copy}
         {remove}
       </Row>
     )
@@ -213,6 +216,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onRemo
         {instrument(10)}
         {plays}
         {edit}
+        {copy}
         {remove}
       </Row>
       <Row gap={2}>
@@ -371,6 +375,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           roomy={roomy && cols >= ONE_ROW_COLS}
           onChange={(part) => bench.changeStem(stem.id, part)}
           loading={loading}
+          onCopy={() => bench.copyStem(stem.id)}
           onRemove={() => (compositionsWith(bench.bench, stem.id).length > 0 ? setRemoving(stem.id) : bench.removeStem(stem.id))}
           onEdit={() => {
             setWithTone(false)

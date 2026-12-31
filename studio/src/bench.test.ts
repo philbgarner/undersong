@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addRule, parseProject, serializeProject, validateCue } from '../../src/index.ts'
 import { createComposition, createPattern, setHeard } from '../../src/synth/index.ts'
-import { compositionsWith, doubled, withoutStem } from './bench.ts'
+import { compositionsWith, doubled, withCopy, withoutStem } from './bench.ts'
 import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemLabel, stemSource, withDurations, type Bench, type Plays } from './bench.ts'
 
 it('makes a cue that can be played', () => {
@@ -113,4 +113,16 @@ describe('compositions', () => {
     expect(doubled({ ...bench, mode: 'loops' })).toEqual([])
     expect(doubled({ ...bench, stems: bench.stems.map((stem) => (stem.id === 'a' ? { ...stem, plays: 'never' } : stem)) })).toEqual([])
   })
+})
+
+it('copies a stem right below it, with a name of its own', () => {
+  const base = { duration: 8, volume: 0.5, plays: '1' as const, echo: 0.2, reverb: 0 }
+  const bass = { ...base, id: 'bass', name: 'Bass', pattern: createPattern() }
+  const hum = { ...base, id: 'hum', name: 'hum.ogg', file: 'hum.ogg' }
+  const once = withCopy({ ...EMPTY_BENCH, stems: [bass, hum] }, 'bass', 'bass-2')
+  const all = withCopy(withCopy(once, 'bass-2', 'bass-3'), 'hum', 'hum-2')
+  expect(all.stems.map(({ name }) => name)).toEqual(['Bass', 'Bass 2', 'Bass 3', 'hum.ogg', 'hum 2'])
+  expect(all.stems[1]).toEqual({ ...bass, id: 'bass-2', name: 'Bass 2' })
+  // Two stems with one file are saved as two files.
+  expect(benchProject(all).assets.map(({ file }) => file).slice(3)).toEqual(['hum.ogg', 'hum-2.ogg'])
 })
