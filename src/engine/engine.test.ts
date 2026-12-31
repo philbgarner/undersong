@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { DEFAULT_ECHO, echoRepeats } from '../effects/effects.ts'
+import { DEFAULT_ECHO, DEFAULT_REVERB, echoRepeats } from '../effects/effects.ts'
 import { addRule, addSection, addState, addStem, createCue, removeSection, updateStem } from '../model/ops.ts'
 import type { Cue } from '../model/types.ts'
 import { FakeContext } from '../testing/fakeContext.ts'
@@ -15,6 +15,9 @@ function areas(): Cue {
   cue = addRule(cue, { on: 'enter', off: 'leave', target: '1', state: 'one' })
   return addRule(cue, { on: 'enter', off: 'leave', target: '2', state: 'two' })
 }
+
+const echo = (amount: number) => ({ ...DEFAULT_ECHO, amount })
+const reverb = (amount: number) => ({ ...DEFAULT_REVERB, amount })
 
 let context: FakeContext
 let engine: Engine
@@ -221,12 +224,15 @@ describe('effects', () => {
   it('are made only for stems that use them, and once for all', () => {
     engine.start()
     expect(context.effects).toEqual([])
-    engine.setCue(updateStem(updateStem(areas(), 'drums', { reverb: 0.5 }), 'bass', { reverb: 0.2, echo: 0.3 }))
+    engine.setCue(updateStem(updateStem(areas(), 'drums', { reverb: reverb(0.5) }), 'bass', { reverb: reverb(0.2), echo: echo(0.3) }))
     const made = context.effects.length
     expect(context.effects.filter((kind) => kind === 'convolver')).toHaveLength(1)
     expect(context.sources).toHaveLength(3)
-    engine.setCue(updateStem(areas(), 'drums', { reverb: 0.6 }))
+    engine.setCue(updateStem(areas(), 'drums', { reverb: reverb(0.6) }))
     expect(context.effects).toHaveLength(made)
+    // Another room is another effect.
+    engine.setCue(updateStem(updateStem(areas(), 'drums', { reverb: reverb(0.6) }), 'bass', { reverb: { ...reverb(0.6), seconds: 4 } }))
+    expect(context.effects).toHaveLength(made + 1)
   })
 
   it('filters are made only where they take something away, and follow edits', () => {
@@ -246,9 +252,9 @@ describe('effects', () => {
   })
 
   it('are made anew for other settings', () => {
-    engine.setCue(updateStem(areas(), 'drums', { echo: 0.5 }))
+    engine.setCue(updateStem(areas(), 'drums', { echo: echo(0.5) }))
     engine.start()
-    engine.setCue({ ...updateStem(areas(), 'drums', { echo: 0.5 }), echo: { beats: 1, repeat: 0 } })
+    engine.setCue(updateStem(areas(), 'drums', { echo: { amount: 0.5, beats: 1, repeat: 0 } }))
     // The first echo, one delay for each repeat, and then one that doesn't repeat.
     expect(context.effects).toHaveLength(echoRepeats(DEFAULT_ECHO.repeat) + 1)
   })
@@ -320,14 +326,14 @@ describe('seeking', () => {
   })
 })
 
-describe('a composition', () => {
+describe('an arrangement', () => {
   /** It plays the drums in bars 1 and 2, and the bass in all of them while area 1 is on. The bass also plays there by itself. */
   function live(always: Record<string, number> = { mix: 1 }): Cue {
     let cue = addStem(createCue(), { name: 'drums', assetId: 'drums.ogg' })
     cue = addStem(cue, { name: 'bass', assetId: 'bass.ogg' })
     cue = addStem(cue, {
       id: 'mix', name: 'Mix',
-      composition: {
+      arrangement: {
         bars: 4, tracks: [{ stem: 'drums', volume: 1, bars: [0, 1] }, { stem: 'bass', volume: 1, bars: [0, 1, 2, 3], states: ['one'] }],
       },
     })
@@ -364,7 +370,7 @@ describe('a composition', () => {
     engine.start()
     engine.send('enter', '1')
     at(5)
-    // Without the composition the bass goes on by itself.
+    // Without the arrangement the bass goes on by itself.
     expect(engine.send('enter', '2').stems).toEqual([{ stem: 'mix', to: 0, at: 6.1 }, { stem: 'drums', to: 0, at: 6.1 }])
     expect(stem('bass')).toMatchObject({ value: 1, target: 1, pending: null })
     at(6.35)
@@ -390,8 +396,8 @@ describe('a composition', () => {
     engine.setCue(cue)
     engine.start()
     at(1)
-    const mix = cue.stems[2]!.composition!
-    engine.setCue(updateStem(cue, 'mix', { composition: { ...mix, tracks: mix.tracks.map((track) => ({ ...track, bars: [3] })) } }))
+    const mix = cue.stems[2]!.arrangement!
+    engine.setCue(updateStem(cue, 'mix', { arrangement: { ...mix, tracks: mix.tracks.map((track) => ({ ...track, bars: [3] })) } }))
     // Two voices end, and two begin with a gate each.
     expect(context.sources).toHaveLength(9)
     expect(stem('mix').loaded).toBe(true)

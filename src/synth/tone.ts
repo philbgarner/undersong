@@ -1,5 +1,5 @@
 // A tone made from a very short piece of any sound: repeated fast enough, it is a wave like any other, and can play every note.
-import type { Tone } from './types.ts'
+import type { Cut, Tone } from './types.ts'
 
 /** The numbers a tone is kept as, whatever its length was. */
 export const TONE_SIZE = 2048
@@ -74,15 +74,6 @@ function findPeriod(samples: Float32Array, sampleRate: number, start: number): n
   const [a, b, c] = [likeness[lag - 1]!, likeness[lag]!, likeness[lag + 1]!]
   const bend = a - 2 * b + c
   return lag + (bend === 0 ? 0 : (a - c) / 2 / bend)
-}
-
-export interface Cut {
-  /** Where the piece begins, in seconds. */
-  start: number
-  /** About how long it is. */
-  seconds: number
-  /** Make it a whole number of periods, where the sound has a pitch. Then it sounds most like where it came from. */
-  fit: boolean
 }
 
 /** Cuts a tone out of one channel of sound. */

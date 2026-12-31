@@ -14,15 +14,19 @@ const TAKES: Readonly<Record<ChordKind, readonly number[]>> = {
 /** Several notes together are louder than one. */
 const CHORD_VOLUME = 0.7
 
-/** A scale of five notes leaves too few for chords, so they come from the one it is a part of. */
-const chordScale = (scale: ScaleId) => SCALES[scale === 'minor-pentatonic' ? 'minor' : scale === 'major-pentatonic' ? 'major' : scale]
+/** The scales that leave too few notes for chords, with the one they are a part of, or nearest to. */
+const FULLER: Partial<Record<ScaleId, ScaleId>> = { 'minor-pentatonic': 'minor', 'major-pentatonic': 'major', blues: 'minor' }
+const chordScale = (scale: ScaleId) => SCALES[FULLER[scale] ?? scale]
+
+/** How many chords there are to choose from, one on each step of the scale. */
+export const chordCount = (scale: ScaleId) => chordScale(scale).length
 
 type Key = Pick<Pattern, 'root' | 'scale'>
 
 /** The semitones of a chord above its lowest note, and that note, from 0 for C. */
 function shapeOf({ root, scale }: Key, { degree, kind }: Chord) {
   const steps = chordScale(scale)
-  const above = (n: number) => (steps[n % 7] as number) + 12 * Math.floor(n / 7)
+  const above = (n: number) => (steps[n % steps.length] as number) + 12 * Math.floor(n / steps.length)
   return { base: (root + above(degree)) % 12, shape: TAKES[kind].map((take) => above(degree + take) - above(degree)) }
 }
 

@@ -1,3 +1,5 @@
+import type { Echo, Reverb } from '../model/types.ts'
+
 /** 'own' is the instrument's `tone`. */
 export type Wave = 'sine' | 'triangle' | 'square' | 'saw' | 'own'
 
@@ -11,6 +13,18 @@ export interface Tone {
   cycles: number
   /** TONE_SIZE numbers of 16 bits, lowest byte first, as base64. */
   data: string
+  /** How it was cut, to change that later. `source` is the id of the sound, in the project's `sources`. */
+  cut?: Cut & { source: string }
+}
+
+/** Which piece of a sound a tone is. */
+export interface Cut {
+  /** In seconds from the start of the sound. */
+  start: number
+  /** How long it is. TONE_SECONDS has the limits. */
+  seconds: number
+  /** Makes it a whole number of periods, if the sound has a pitch there. */
+  fit: boolean
 }
 
 /** How a note sounds. Times are in seconds. INSTRUMENT_RANGES says what each number may be. */
@@ -59,9 +73,14 @@ export interface Drum {
   /** As a MIDI note number. */
   pitch: number
   instrument: Instrument
+  /** How much of it goes into the echo and the reverb of its loop, from 0 to 1. */
+  echo: number
+  reverb: number
 }
 
-export type ScaleId = 'minor' | 'major' | 'minor-pentatonic' | 'major-pentatonic' | 'dorian' | 'phrygian' | 'harmonic-minor'
+export type ScaleId =
+  | 'minor' | 'major' | 'minor-pentatonic' | 'major-pentatonic' | 'blues' | 'dorian' | 'phrygian' | 'lydian' | 'mixolydian' | 'locrian'
+  | 'harmonic-minor' | 'melodic-minor' | 'phrygian-dominant' | 'hungarian-minor' | 'whole-tone'
 
 /**
  * - slide: glides in from the note before it. The amount is how long that takes, in seconds.
@@ -130,9 +149,9 @@ export interface Pattern {
   preset?: string
   instrument?: Instrument
   drums?: readonly Drum[]
-  /** How much echo and reverb is in the loop itself, from 0 to 1. */
-  echo: number
-  reverb: number
+  /** In the loop itself. */
+  echo: Echo
+  reverb: Reverb
   /** What the notes marked as `chord` were made from. */
   chords?: Chords
   notes: readonly Note[]

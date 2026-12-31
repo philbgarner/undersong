@@ -1,10 +1,11 @@
+import { effectProblems } from '../effects/effects.ts'
 import { barSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
 import { areChordsGood, writeChords } from './chords.ts'
 import { isNoteEffectGood } from './noteEffects.ts'
 import { TONE_CYCLES_MAX, toneWave } from './tone.ts'
 import { INSTRUMENT_RANGES, PRESETS, type Preset, type Range } from './presets.ts'
-import { WAVES, type Instrument, type Note, type NoteEffect, type Pattern, type PlacedChord, type ScaleId } from './types.ts'
+import { WAVES, type Drum, type Instrument, type Note, type NoteEffect, type Pattern, type PlacedChord, type ScaleId } from './types.ts'
 
 // Editing a pattern. Every function returns a new one and leaves the old one alone.
 
@@ -16,7 +17,15 @@ export const SCALES: Readonly<Record<ScaleId, readonly number[]>> = {
   'major-pentatonic': [0, 2, 4, 7, 9],
   dorian: [0, 2, 3, 5, 7, 9, 10],
   phrygian: [0, 1, 3, 5, 7, 8, 10],
+  blues: [0, 3, 5, 6, 7, 10],
+  lydian: [0, 2, 4, 6, 7, 9, 11],
+  mixolydian: [0, 2, 4, 5, 7, 9, 10],
+  locrian: [0, 1, 3, 5, 6, 8, 10],
   'harmonic-minor': [0, 2, 3, 5, 7, 8, 11],
+  'melodic-minor': [0, 2, 3, 5, 7, 9, 11],
+  'phrygian-dominant': [0, 1, 4, 5, 7, 8, 10],
+  'hungarian-minor': [0, 2, 3, 6, 7, 8, 11],
+  'whole-tone': [0, 2, 4, 6, 8, 10],
 }
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const
@@ -55,6 +64,10 @@ export function changeInstrument(pattern: Pattern, change: Partial<Instrument>, 
   }
   return pattern.instrument ? { ...pattern, instrument: { ...pattern.instrument, ...change } } : pattern
 }
+
+/** How much of one drum of a kit goes into the echo and the reverb. */
+export const setDrumSend = (pattern: Pattern, drum: number, change: Partial<Pick<Drum, 'echo' | 'reverb'>>): Pattern =>
+  pattern.drums ? { ...pattern, drums: pattern.drums.map((one, i) => (i === drum ? { ...one, ...change } : one)) } : pattern
 
 /** The note that sounds there, also when it began before. */
 export const noteAt = ({ notes }: Pattern, step: number, pitch: number): Note | undefined =>
@@ -170,12 +183,13 @@ export function validatePattern(pattern: Pattern): string[] {
   check((STEPS_PER_BEAT as readonly number[]).includes(stepsPerBeat), `A beat can't have ${stepsPerBeat} steps`)
   check(whole(root, 0, 11), 'The first note of the scale must be from 0 to 11')
   check(Object.hasOwn(SCALES, scale), `The scale "${scale}" doesn't exist`)
-  check(within(echo, { min: 0, max: 1 }) && within(reverb, { min: 0, max: 1 }), 'Echo and reverb must be from 0 to 1')
+  problems.push(...effectProblems({ echo, reverb }, 'the loop'))
   check(Boolean(instrument) !== Boolean(drums), 'A loop needs either an instrument or drums')
   if (instrument) problems.push(...instrumentProblems(instrument, 'the instrument'))
   if (drums) check(drums.length >= 1 && drums.length <= DRUMS_MAX, `A kit must have from 1 to ${DRUMS_MAX} drums`)
   for (const drum of drums ?? []) {
     check(whole(drum.pitch, 0, PITCH_MAX), `The pitch of "${drum.name}" must be from 0 to ${PITCH_MAX}`)
+    check(within(drum.echo, { min: 0, max: 1 }) && within(drum.reverb, { min: 0, max: 1 }), `The echo and reverb of "${drum.name}" must be from 0 to 1`)
     problems.push(...instrumentProblems(drum.instrument, `"${drum.name}"`))
   }
   check(!pattern.chords || (!drums && areChordsGood(pattern.chords)), 'The chords are out of range')

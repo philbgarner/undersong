@@ -5,7 +5,7 @@ import {
   chordAt, chordName, cutTone, fillChords, progressionsFor, setChord, startChords, toneWave, writeChords,
   createPattern, isInScale, noteAt, patternSeconds, pitchName, PRESETS, putNote, removeNote, renderNote, renderPattern, setBars, setKey,
   NOTE_EFFECT_KINDS, NOTE_EFFECTS, renderPatternNote, setNoteEffect, setStepsPerBeat, validatePattern, withPreset, type Note, type NoteEffect,
-  type NoteEffectKind, type Pattern,
+  type NoteEffectKind, type Pattern, renderRounds, setDrumSend, wavFile
 } from './index.ts'
 
 const RATE = 48000
@@ -335,4 +335,46 @@ describe('the effects of notes', () => {
     const project = parseProject(serializeProject({ assets: [{ id: 'a', file: 'a.ogg', pattern }], cues: [] }))
     expect(project.assets[0]!.pattern!.notes).toEqual(pattern.notes)
   })
+})
+
+describe('the first time around', () => {
+  const RATE = 8000
+  const at = { bpm: 120, beatsPerBar: 4 }
+  const loud = (side: Float32Array, from: number, to: number) => side.subarray(from, to).reduce((most, one) => Math.max(most, Math.abs(one)), 0)
+  const bass = createPattern(PRESETS.find(({ id }) => id === 'bass'), { bars: 1 })
+
+  it('has nothing in it from the end of the loop', () => {
+    const { loop, first } = renderRounds(putNote(bass, { step: 15, length: 1, pitch: 45, volume: 1 }), at, RATE)
+    expect(loud(loop[0], 0, 400)).toBeGreaterThan(0.1)
+    expect(loud(first[0], 0, 400)).toBe(0)
+    // From the note on, they are the same.
+    expect(loud(first[0].map((one, i) => one - loop[0][i]!), 15000, 16000)).toBeLessThan(1e-6)
+  })
+
+  it('has no echo or reverb yet either', () => {
+    const wet = { ...bass, echo: { amount: 1, beats: 1, repeat: 0.5 }, reverb: { amount: 1, seconds: 2, size: 1, tone: 0.7 } }
+    const { loop, first } = renderRounds(putNote(wet, { step: 12, length: 1, pitch: 45, volume: 1 }), at, RATE)
+    expect(loud(loop[0], 0, 8000)).toBeGreaterThan(0.05)
+    expect(loud(first[0], 0, 8000)).toBe(0)
+  })
+
+  it('sends only as much of a drum into the effects as it says', () => {
+    const kit = createPattern(PRESETS.find(({ id }) => id === 'drums'), { bars: 1, reverb: { amount: 1, seconds: 2, size: 1, tone: 0.7 } })
+    const hit = putNote(kit, { step: 0, length: 1, pitch: 2, volume: 1 })
+    const tail = (pattern: Pattern) => loud(renderPattern(pattern, at, RATE)[0], 4000, 8000)
+    expect(tail(hit)).toBeGreaterThan(0.005)
+    expect(tail(setDrumSend(hit, 2, { reverb: 0 }))).toBeLessThan(1e-6)
+    expect(tail(setDrumSend(hit, 1, { reverb: 0 }))).toBeCloseTo(tail(hit), 6)
+  })
+})
+
+it('writes WAV with 16 or 24 bits', async () => {
+  for (const [bits, value] of [[16, 16384], [24, 4194304]] as const) {
+    const file = wavFile([new Float32Array([0.5, -1])], 48000, bits)
+    const view = new DataView(await file.arrayBuffer())
+    expect([view.byteLength, view.getUint16(34, true), view.getUint32(28, true)]).toEqual([44 + (bits / 8) * 2, bits, (48000 * bits) / 8])
+    const read = (at: number) => (bits === 16 ? view.getInt16(at, true) : (view.getInt16(at + 1, true) << 8) | view.getUint8(at))
+    expect(Math.abs(read(44) - value)).toBeLessThanOrEqual(1)
+    expect(read(44 + bits / 8)).toBe(-(2 ** (bits - 1) - 1))
+  }
 })

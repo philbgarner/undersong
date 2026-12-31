@@ -1,7 +1,7 @@
 // Renders the engine to samples in a real browser and measures them. Run by scripts/audio-check.mjs.
-import { addRule, addSection, addState, addStem, createCue, createEngine, updateStem, type Composition, type Cue, type Engine } from '../src/index.ts'
+import { addRule, addSection, addState, addStem, createCue, createEngine, DEFAULT_ECHO, DEFAULT_REVERB, updateStem, type Arrangement, type Cue, type Engine } from '../src/index.ts'
 import { filter } from '../src/effects/effects.ts'
-import { createPattern, encodeLoop, mixComposition, OPUS_RATE, PRESETS, putNote, renderPattern } from '../src/synth/index.ts'
+import { createPattern, encodeLoop, mixArrangement, OPUS_RATE, PRESETS, putNote, renderPattern, renderRounds } from '../src/synth/index.ts'
 
 interface Result {
   name: string
@@ -33,11 +33,11 @@ const clicks = (seconds: number, bpm: number, shift: number) =>
     }
   })
 
-async function render(cue: Cue, audio: Record<string, AudioBuffer>, seconds: number, moments: Moment[] = []) {
+async function render(cue: Cue, audio: Record<string, AudioBuffer>, seconds: number, moments: Moment[] = [], firsts: Record<string, AudioBuffer> = {}) {
   const context = new OfflineAudioContext(1, Math.round(seconds * RATE), RATE)
   const engine = createEngine({ context, volume: 1 })
   engine.setCue(cue)
-  for (const [id, one] of Object.entries(audio)) await engine.setAudio(id, one)
+  for (const [id, one] of Object.entries(audio)) await engine.setAudio(id, one, firsts[id])
   engine.start()
   for (const [time, run] of moments) {
     void context.suspend(time).then(async () => {
@@ -55,11 +55,11 @@ function together(names: string[], grid: Partial<Cue> = {}): Cue {
   return { ...addState(cue, { name: 'all', mix: Object.fromEntries(names.map((name) => [name, 1])) }), initial: 'all' }
 }
 
-/** A composition named "mix" that always plays, with its stems a, b and so on. */
-function live(composition: Composition, grid: Partial<Cue>): Cue {
+/** An arrangement named "mix" that always plays, with its stems a, b and so on. */
+function live(arrangement: Arrangement, grid: Partial<Cue>): Cue {
   let cue = createCue(grid)
-  for (const { stem } of composition.tracks) cue = addStem(cue, { name: stem, assetId: stem })
-  cue = addStem(cue, { name: 'mix', composition })
+  for (const { stem } of arrangement.tracks) cue = addStem(cue, { name: stem, assetId: stem })
+  cue = addStem(cue, { name: 'mix', arrangement })
   return { ...addState(cue, { name: 'always', mix: { mix: 1 } }), initial: 'always' }
 }
 
@@ -200,8 +200,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
   },
   async 'the echo lands on the beat, and rings on when its section is over'() {
     // One click at the start of section a. Section b, which is silent, takes over after a bar.
-    let cue = updateStem(twoSections('bar'), 'a', { echo: 1 })
-    cue = { ...cue, echo: { beats: 1.5, repeat: 0.8 } }
+    const cue = updateStem(twoSections('bar'), 'a', { echo: { amount: 1, beats: 1.5, repeat: 0.8 } })
     const click = buffer(8, (data) => (data[0] = 1))
     const sound = await render(cue, { a: click }, 5, [[1, enter]])
     const peaks = [0, 1, 2, 3].map((n) => {
@@ -216,7 +215,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     // The same noise every time.
     let seed = 1
     const noise = buffer(8, (data) => data.forEach((_, i) => (data[i] = (seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5)))
-    const wet = { ...updateStem(area('now', 0.01), 'a', { reverb: 1 }), reverb: { seconds: 1.5 } }
+    const wet = updateStem(area('now', 0.01), 'a', { reverb: { ...DEFAULT_REVERB, amount: 1, seconds: 1.5 } })
     const run = (last: Moment) => render(wet, { a: noise }, 6, [[0.2, enter], last])
     const level = (sound: Float32Array, from: number) => {
       const part = sound.subarray(RATE * from, RATE * (from + 0.2))
@@ -228,7 +227,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const ok = got[0]! > dry * 1.2 && got[0]! < dry * 1.7 && got[1]! > dry * 0.25 && got[2]! < got[1]! && got[2]! > 0.005 && got[3]! < 0.001 && got[4]! < 1e-4
     return { ok, detail: `with the sound, just after, later, at the end, stopped: ${got.map((one) => one.toFixed(4)).join(', ')}` }
   },
-  async 'filters sound the same in the engine and in a composition'() {
+  async 'filters sound the same in the engine and in an arrangement'() {
     let seed = 1
     const noise = buffer(8, (data) => data.forEach((_, i) => (data[i] = (seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5)))
     const cue = updateStem(together(['a']), 'a', { lowCut: 300, highCut: 2500 })
@@ -238,21 +237,21 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     for (let i = 0; i < 2 * RATE; i++) off = Math.max(off, Math.abs((sound[START * RATE + i] ?? 0) - (expected[i] ?? 0)))
     return { ok: off < 1e-4, detail: `off by ${off.toExponential(1)}` }
   },
-  async 'a composition sounds live as it does mixed down, also after many repeats'() {
+  async 'an arrangement sounds live as it does mixed down, also after many repeats'() {
     // Three stems of 1, 2 and 3 bars in 4: the last one has to start anew each time around. At a BPM that is no whole number of samples.
     const grid = { bpm: 133, beatsPerBar: 4 }
     const bar = (60 / grid.bpm) * 4
     const tones = { a: 1, b: 2, c: 3 }
     const audio = Object.fromEntries(Object.entries(tones).map(([id, bars]) =>
       [id, buffer(bars * bar, (data) => data.forEach((_, i) => (data[i] = 0.3 * Math.sin((2 * Math.PI * 40 * bars * i) / data.length))))]))
-    const composition: Composition = {
+    const arrangement: Arrangement = {
       bars: 4, tracks: [{ stem: 'a', volume: 0.5, bars: [0, 2] }, { stem: 'b', volume: 1, bars: [1, 2, 3] }, { stem: 'c', volume: 0.7, bars: [0, 1, 2, 3] }],
     }
-    const cue = live(composition, grid)
+    const cue = live(arrangement, grid)
     const rounds = 30
     const sound = await render(cue, audio, START + rounds * 4 * bar)
-    const ingredients = new Map(Object.entries(audio).map(([id, one]) => [id, { channels: [one.getChannelData(0)], echo: 0, reverb: 0 }]))
-    const [mixed] = mixComposition(composition, grid, RATE, ingredients, { echo: { beats: 1, repeat: 0 }, reverb: { seconds: 1 } })
+    const ingredients = new Map(Object.entries(audio).map(([id, one]) => [id, { channels: [one.getChannelData(0)] }]))
+    const [mixed] = mixArrangement(arrangement, grid, RATE, ingredients)
     const offIn = (round: number) => {
       const from = Math.round((START + round * 4 * bar) * RATE)
       let off = 0
@@ -263,19 +262,68 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     // The tones move by up to 0.02 a sample, and a line can fall between two samples.
     return { ok: first < 0.03 && last < 0.03, detail: `off by ${first.toFixed(4)} at first, ${last.toFixed(4)} after ${rounds} rounds` }
   },
-  async 'a track of a composition waits for its area, and is never heard twice'() {
-    const composition: Composition = { bars: 2, tracks: [{ stem: 'a', volume: 0.5, bars: [0] }, { stem: 'b', volume: 0.25, bars: [0, 1], states: ['one'] }] }
-    let cue = addState(live(composition, {}), { name: 'one', mix: { b: 1 } })
+  async 'a track of an arrangement waits for its area, and is never heard twice'() {
+    const arrangement: Arrangement = { bars: 2, tracks: [{ stem: 'a', volume: 0.5, bars: [0] }, { stem: 'b', volume: 0.25, bars: [0, 1], states: ['one'] }] }
+    let cue = addState(live(arrangement, {}), { name: 'one', mix: { b: 1 } })
     cue = addRule(cue, { on: 'enter', off: 'leave', target: '1', state: 'one', fade: 0.1 })
     cue = addState(cue, { name: 'quiet', mix: { mix: 0 } })
     cue = addRule(cue, { on: 'enter', off: 'leave', target: '2', state: 'quiet', fade: 0.1 })
     const go = (event: string, area: string): Moment[1] => (engine) => engine.send(event, area)
     const sound = await render(cue, { a: constant(2), b: constant(4) }, 15, [[3, go('enter', '1')], [7, go('enter', '2')], [11, go('leave', '1')]])
-    // Bars begin at 0.1, 2.1, 4.1 and so on. Without the composition, the stem of the area plays by itself, at its own volume.
+    // Bars begin at 0.1, 2.1, 4.1 and so on. Without the arrangement, the stem of the area plays by itself, at its own volume.
     const got = [1, 2.09, 2.2, 4.05, 4.15, 5, 7, 9, 11, 13].map((time) => value(sound, time))
     const expected = [0.5, 0.5, 0, 0, 0.625, 0.75, 0.25, 1, 1, 0]
     const off = Math.max(...got.map((one, i) => Math.abs(one - (expected[i] ?? 0))))
     return { ok: off < 0.01, detail: got.map((one) => one.toFixed(3)).join(', ') }
+  },
+  async 'the end of a loop rings on only where it was played just before'() {
+    // A loop of a bar at 0.2, and 0.5 more in its first quarter once it has been played.
+    const loop = buffer(2, (data) => data.forEach((_, i) => (data[i] = i < data.length / 4 ? 0.7 : 0.2)))
+    const first = buffer(2, (data) => data.fill(0.2))
+    const alone = await render(together(['a']), { a: loop }, 5, [], { a: first })
+    const arrangement: Arrangement = { bars: 4, tracks: [{ stem: 'a', volume: 1, bars: [0, 1, 3] }] }
+    const mixed = await render(live(arrangement, {}), { a: loop }, 11, [], { a: first })
+    // Beats 5 to 8 of 4 bars: the range begins with the second round, which is a first one here.
+    const long = buffer(8, (data) => data.forEach((_, i) => (data[i] = i < data.length / 8 ? 0.7 : 0.2)))
+    const range = await render(together(['a']), { a: long }, 5, [[0, (engine) => engine.setRange({ from: 0, to: 4 })]], { a: buffer(8, (data) => data.fill(0.2)) })
+    const got = [...[0.2, 1, 2.2, 4.2].map((time) => value(alone, time)), ...[0.2, 2.2, 4.2, 6.2, 8.2].map((time) => value(mixed, time)), value(range, 0.2), value(range, 2.3)]
+    const expected = [0.2, 0.2, 0.7, 0.7, 0.2, 0.7, 0, 0.2, 0.7, 0.2, 0.2]
+    const off = Math.max(...got.map((one, i) => Math.abs(one - (expected[i] ?? 0))))
+    return { ok: off < 0.001, detail: got.map((one) => one.toFixed(2)).join(', ') }
+  },
+  async 'with its first round, a loop still has no seam'() {
+    const { loop, first } = renderRounds(putNote(createPattern(PRESETS.find(({ id }) => id === 'pad')!, { bars: 1 }), { step: 12, length: 4, pitch: 57, volume: 1 }), { bpm: 120, beatsPerBar: 4 }, RATE)
+    const one = ([left]: readonly Float32Array[]) => buffer(2, (data) => data.set(left!))
+    const sound = await render(together(['a']), { a: one(loop) }, 5, [], { a: one(first) })
+    const [left] = loop
+    let off = 0
+    // From a little before the end of the first round.
+    for (let i = -2000; i < left.length; i++) off = Math.max(off, Math.abs((sound[Math.round((START + 2) * RATE) + i] ?? 0) - (left.at(i % left.length) ?? 0)))
+    // What rings on is let in 1 ms early. That step is far smaller than those of the wave itself, of 0.013.
+    return { ok: off < 3e-3, detail: `off by ${off.toExponential(1)} from the loop itself, around the seam and after` }
+  },
+  async 'a big arrangement starts with all its stems at once'() {
+    const context = new AudioContext()
+    await context.resume()
+    const names = Array.from({ length: 10 }, (_, i) => `s${i}`)
+    const tracks = names.map((stem) => ({ stem, volume: 0.05, bars: [0, 5] }))
+    const code = 'registerProcessor("ear", class extends AudioWorkletProcessor { process([input]) { if (input[0]) this.port.postMessage(input[0].slice()); return true } })'
+    await context.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })))
+    const ear = new AudioWorkletNode(context, 'ear')
+    const parts: Float32Array[] = []
+    ear.port.onmessage = ({ data }: MessageEvent<Float32Array>) => parts.push(data)
+    ear.connect(context.destination)
+    const engine = createEngine({ context, destination: ear, volume: 1 })
+    engine.setCue(live({ bars: 32, tracks }, {}))
+    for (const name of names) await engine.setAudio(name, constant(8))
+    const before = performance.now()
+    engine.start()
+    const took = performance.now() - before
+    await new Promise((done) => setTimeout(done, 800))
+    engine.dispose()
+    await context.close()
+    const levels = new Set(parts.flatMap((part) => [...part].map((one) => Math.round(one * 20))))
+    return { ok: levels.size === 2 && levels.has(10), detail: `levels ${[...levels].join(', ')} (0 and 10 when none is late), start() took ${took.toFixed(0)} ms` }
   },
   async 'moving a filter, or taking it away, makes no click'() {
     const tone = buffer(8, (data) => data.forEach((_, i) => (data[i] = 0.5 * Math.sin((2 * Math.PI * 100 * i) / RATE))))
@@ -287,7 +335,7 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
   },
   async 'a stem without effects is the same next to one that has them'() {
     const plain = together(['a'])
-    const more = updateStem(addStem(plain, { name: 'b', assetId: 'b' }), 'b', { echo: 1, reverb: 1 })
+    const more = updateStem(addStem(plain, { name: 'b', assetId: 'b' }), 'b', { echo: { ...DEFAULT_ECHO, amount: 1 }, reverb: { ...DEFAULT_REVERB, amount: 1 } })
     const audio = { a: clicks(8, 120, 0), b: constant(8) }
     const [one, two] = await Promise.all([render(plain, audio, 9), render(more, audio, 9)])
     const off = one.reduce((worst, value, i) => Math.max(worst, Math.abs(value - (two[i] ?? 0))), 0)

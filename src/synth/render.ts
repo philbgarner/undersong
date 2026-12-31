@@ -1,8 +1,8 @@
 // Turns a pattern into samples. Plain arithmetic, so the same pattern always gives the same loop.
-import { DEFAULT_ECHO, DEFAULT_REVERB, type Stereo } from '../effects/effects.ts'
+import { echo, reverb, type Stereo } from '../effects/effects.ts'
 import { barSeconds, beatSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
-import { loopEcho, loopReverb } from './composition.ts'
+import { loopEcho, loopReverb } from './arrangement.ts'
 import { chordAbove } from './chords.ts'
 import { patternSeconds, patternSteps, validatePattern } from './pattern.ts'
 import { readTable, toneTable } from './tone.ts'
@@ -232,20 +232,60 @@ function soften(value: number): number {
   return size <= KNEE ? value : Math.sign(value) * (KNEE + (1 - KNEE) * Math.tanh((size - KNEE) / (1 - KNEE)))
 }
 
-/**
- * The loop of a pattern, in two channels. What rings on past its end is at its start, so it repeats without a seam. Its length
- * is that of its bars, up to the next whole sample. Throws on a pattern that validatePattern rejects.
- */
-export function renderPattern(pattern: Pattern, grid: Grid, sampleRate: number): Stereo {
+/** A loop, and how it sounds the first time around, when nothing rings on into it from its own end. */
+export interface Rounds {
+  loop: Stereo
+  first: Stereo
+}
+
+/** What goes where, before the effects. All three are the same sound unless the drums of a kit differ in how much they send. */
+interface Buses {
+  dry: Stereo
+  toEcho: Stereo
+  toReverb: Stereo
+}
+
+function addPart(target: Stereo, at: number, sound: Stereo, first: number, count: number, volume: number) {
+  target.forEach((side, s) => {
+    const from = sound[s as 0 | 1]
+    for (let i = 0; i < count; i++) side[at + i] = (side[at + i] as number) + (from[first + i] as number) * volume
+  })
+}
+
+/** Puts echo and reverb on. In a loop, they ring on from its end into its start. */
+function finish({ dry, toEcho, toReverb }: Buses, { echo: repeats, reverb: room }: Pattern, grid: Grid, sampleRate: number, isLoop: boolean): Stereo {
+  const wet: { amount: number; sides: readonly Float32Array[] }[] = []
+  if (repeats.amount > 0) {
+    const seconds = repeats.beats * beatSeconds(grid)
+    wet.push({ amount: repeats.amount, sides: toEcho.map((side) => (isLoop ? loopEcho : echo)(side, sampleRate, seconds, repeats.repeat)) })
+  }
+  if (room.amount > 0) {
+    const middle = toReverb[0].map((value, i) => (value + (toReverb[1][i] as number)) / 2)
+    wet.push({ amount: room.amount, sides: (isLoop ? loopReverb : reverb)(middle, sampleRate, room) })
+  }
+  const [left, right] = dry.map((side, s) => side.map((value, i) => soften(wet.reduce((sum, { amount, sides }) => sum + amount * (sides[s]?.[i] ?? 0), value))))
+  return [left as Float32Array, right as Float32Array]
+}
+
+function build(pattern: Pattern, grid: Grid, sampleRate: number, withFirst: boolean): { loop: Stereo; first: Stereo | null } {
   const problems = validatePattern(pattern)
   if (problems.length > 0) throw new Error(`The loop can't be made. ${problems.join('. ')}.`)
-  const seconds = patternSeconds(pattern, grid)
-  const exact = seconds * sampleRate
+  const { drums } = pattern
+  const exact = patternSeconds(pattern, grid) * sampleRate
   const frames = Math.ceil(exact - 1e-3)
-  const left = new Float32Array(frames)
-  const right = new Float32Array(frames)
   const steps = patternSteps(pattern, grid)
   const stepSeconds = barSeconds(grid) / (grid.beatsPerBar * pattern.stepsPerBeat)
+  const silence = (): Stereo => [new Float32Array(frames), new Float32Array(frames)]
+  const buses = (): Buses => {
+    const dry = silence()
+    return {
+      dry,
+      toEcho: pattern.echo.amount > 0 && drums?.some((drum) => drum.echo !== 1) ? silence() : dry,
+      toReverb: pattern.reverb.amount > 0 && drums?.some((drum) => drum.reverb !== 1) ? silence() : dry,
+    }
+  }
+  const loop = buses()
+  const first = withFirst ? buses() : null
 
   const known = new Map<string, Stereo>()
   for (const note of pattern.notes) {
@@ -254,36 +294,38 @@ export function renderPattern(pattern: Pattern, grid: Grid, sampleRate: number):
     const held = Math.min(length, steps - step)
     // Nearly all notes sound like another one, and are made only once. A slide also depends on the note before.
     const how = effect ? `/${held}/${effect.kind}/${effect.amount}/${effect.kind === 'slide' ? fromBefore(pattern, note, steps) : ''}` : ''
-    const key = `${pitch}/${pattern.drums ? 0 : held}${how}`
+    const key = `${pitch}/${drums ? 0 : held}${how}`
     let sound = known.get(key)
     if (!sound) {
       sound = renderPatternNote(pattern, note, grid, sampleRate)
       known.set(key, sound)
     }
-    const [fromLeft, fromRight] = sound
+    const drum = drums?.[pitch]
     const start = step * stepSeconds * sampleRate
-    for (let from = 0, round = 0; from < fromLeft.length; round++) {
+    for (let from = 0, round = 0; from < sound[0].length; round++) {
       // Every round starts where the loop does, which is not always on a whole sample.
       const at = round === 0 ? Math.round(start) : 0
-      const first = round === 0 ? 0 : Math.round(round * exact - start)
-      const count = Math.min(frames - at, fromLeft.length - first)
-      for (let i = 0; i < count; i++) {
-        left[at + i] = (left[at + i] as number) + (fromLeft[first + i] as number) * volume
-        right[at + i] = (right[at + i] as number) + (fromRight[first + i] as number) * volume
+      const begin = round === 0 ? 0 : Math.round(round * exact - start)
+      const count = Math.min(frames - at, sound[0].length - begin)
+      for (const { dry, toEcho, toReverb } of first && round === 0 ? [loop, first] : [loop]) {
+        addPart(dry, at, sound, begin, count, volume)
+        if (toEcho !== dry && drum) addPart(toEcho, at, sound, begin, count, volume * drum.echo)
+        if (toReverb !== dry && drum) addPart(toReverb, at, sound, begin, count, volume * drum.reverb)
       }
       from = Math.round((round + 1) * exact - start)
     }
   }
+  return { loop: finish(loop, pattern, grid, sampleRate, true), first: first && finish(first, pattern, grid, sampleRate, false) }
+}
 
-  const wet: { amount: number; sides: Float32Array[] }[] = []
-  if (pattern.echo > 0) {
-    const delay = DEFAULT_ECHO.beats * beatSeconds(grid)
-    wet.push({ amount: pattern.echo, sides: [left, right].map((side) => loopEcho(side, sampleRate, delay, DEFAULT_ECHO.repeat)) })
-  }
-  if (pattern.reverb > 0) {
-    const middle = left.map((value, i) => (value + (right[i] as number)) / 2)
-    wet.push({ amount: pattern.reverb, sides: [...loopReverb(middle, sampleRate, DEFAULT_REVERB.seconds)] })
-  }
-  const out = [left, right].map((side, s) => side.map((dry, i) => soften(wet.reduce((sum, { amount, sides }) => sum + amount * (sides[s]?.[i] ?? 0), dry))))
-  return [out[0] as Float32Array, out[1] as Float32Array]
+/**
+ * The loop of a pattern, in two channels. What rings on past its end is at its start, so it repeats without a seam. Its length
+ * is that of its bars, up to the next whole sample. Throws on a pattern that validatePattern rejects.
+ */
+export const renderPattern = (pattern: Pattern, grid: Grid, sampleRate: number): Stereo => build(pattern, grid, sampleRate, false).loop
+
+/** The same, and next to it the first time around, for a player that can tell them apart, as the engine can. */
+export function renderRounds(pattern: Pattern, grid: Grid, sampleRate: number): Rounds {
+  const { loop, first } = build(pattern, grid, sampleRate, true)
+  return { loop, first: first as Stereo }
 }

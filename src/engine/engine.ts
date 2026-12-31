@@ -1,9 +1,7 @@
-import {
-  activeFilters, DEFAULT_ECHO, DEFAULT_REVERB, echoDamping, echoRepeats, FILTER_Q, reverbImpulse, type FilterKind,
-} from '../effects/effects.ts'
-import { barGate, concerns, playedStems, resolvePlayed, type PlayedStem } from '../model/composition.ts'
+import { activeFilters, echoDamping, echoRepeats, FILTER_Q, reverbImpulse, type FilterKind, type Room, type Stereo } from '../effects/effects.ts'
+import { barGate, concerns, playedStems, resolvePlayed, ringBars, type PlayedStem } from '../model/arrangement.ts'
 import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, resolveSection, type Direction } from '../model/director.ts'
-import type { Cue, Rule, Stem } from '../model/types.ts'
+import type { Cue, Echo, Reverb, Rule, Stem } from '../model/types.ts'
 import { validateCue } from '../model/validate.ts'
 import { barSeconds, barStart, beatSeconds, fitLength, nextBoundary, positionAt, type Position } from './clock.ts'
 import { automation, laneDone, laneTarget, laneValue, retarget, settle, steadyLane, type Lane, type Pending } from './lane.ts'
@@ -33,8 +31,15 @@ export interface BeatRange {
   to: number
 }
 
-type EffectKind = 'echo' | 'reverb'
-const EFFECTS: readonly EffectKind[] = ['echo', 'reverb']
+/** What rings on is let in this much before the round it belongs to, so that none of it is lost. */
+const RING_LEAD = 0.001
+/** Below this, nothing of a loop rings on past its end. */
+const RING_LEAST = 1e-4
+/** How many gates and rooms are kept to be used again. */
+const KEPT_GATES = 12
+const KEPT_ROOMS = 8
+
+type Wanted = { kind: 'echo'; amount: number; settings: Echo } | { kind: 'reverb'; amount: number; settings: Reverb }
 
 /** A URL, the bytes of an audio file, or audio that is already decoded. */
 export type AudioInput = string | URL | Blob | ArrayBuffer | AudioBuffer
@@ -55,7 +60,7 @@ export interface EngineOptions {
   volume?: number
 }
 
-/** A change of one stem, by itself or in a composition. `at` is in the context's time. */
+/** A change of one stem, by itself or in an arrangement. `at` is in the context's time. */
 export interface StemChange {
   stem: string
   to: number
@@ -70,15 +75,15 @@ export interface Changes {
 }
 
 export interface StemSnapshot {
-  /** The volume the states and the fades between sections give it now, before the stem's own volume. In a composition too. */
+  /** The volume the states and the fades between sections give it now, before the stem's own volume. In an arrangement too. */
   value: number
   /** Where that is going. */
   target: number
   /** A change that has not begun yet. */
   pending: Pending | null
-  /** Whether its audio is there. For a composition: that of every stem it plays. */
+  /** Whether its audio is there. For an arrangement: that of every stem it plays. */
   loaded: boolean
-  /** Whether it is silent only because a composition gives it nothing to play in this bar. */
+  /** Whether it is silent only because an arrangement gives it nothing to play in this bar. */
   resting: boolean
 }
 
@@ -101,8 +106,11 @@ export interface EngineSnapshot {
 
 export interface Engine {
   readonly context: BaseAudioContext
-  /** Gives it the audio of an asset, instead of what it had. Can be done while playing. */
-  setAudio(assetId: string, input: AudioInput): Promise<AudioInfo>
+  /**
+   * Gives it the audio of an asset, instead of what it had. Can be done while playing. `first` is the same loop as it sounds the
+   * first time around, when nothing rings on into it from its own end: it is heard wherever the end of the loop wasn't played just before.
+   */
+  setAudio(assetId: string, input: AudioInput, first?: AudioBuffer): Promise<AudioInfo>
   removeAudio(assetId: string): void
   /** Also for edits while playing: only a new BPM or bar length starts the music again. Throws on a cue that validateCue rejects. */
   setCue(cue: Cue): void
@@ -130,7 +138,8 @@ export interface Engine {
 
 interface Voice {
   assetId: string
-  source: AudioBufferSourceNode
+  /** The loop itself first. Then what rings on into it, and the gates of both. */
+  sources: AudioBufferSourceNode[]
   /** Only those that take something away. */
   filters: Map<FilterKind, BiquadFilterNode>
   /** Follows the lane. */
@@ -138,19 +147,39 @@ interface Voice {
   /** The stem's own volume. */
   trim: GainNode
   /** How much of it goes into each effect it uses. */
-  sends: Map<EffectKind, GainNode>
-  /** Opens and closes it for the bars of a composition. */
-  gate: AudioBufferSourceNode | null
-  /** What the gate was made for. */
+  sends: Map<string, GainNode>
+  /** The bars it was made for. */
   bars: string
+}
+
+/** The audio of an asset. */
+interface Loaded {
+  /** As it sounds the first time around, if that is known. */
+  buffer: AudioBuffer
+  /** What rings on from its end, to be added to that. */
+  ring: AudioBuffer | null
+}
+
+/** Everything a voice plays, worked out before it is known when. */
+interface Sound {
+  loop: Round
+  gate: Round | null
+  ring: { loop: Round; gate: Round | null } | null
+  /** How long its own loop is, and after how long it starts anew in any case. */
+  own: number
+  whole: number
+}
+
+/** A buffer that repeats after some seconds. */
+interface Round {
+  buffer: AudioBuffer
+  seconds: number
 }
 
 /** An effect that stems share. It comes after every fade, so what it still repeats dies away by itself. */
 interface Effect {
   entry: GainNode
   out: GainNode
-  /** What it was built for. */
-  settings: string
 }
 
 /** Stems that started together: those of one section, or those that belong to none. */
@@ -163,8 +192,10 @@ interface Part {
   gain: GainNode
   lane: Lane
   /** Into the effects, with the same lane. */
-  sends: Map<EffectKind, GainNode>
+  sends: Map<string, GainNode>
   voices: Map<string, Voice>
+  /** When the first round of each stem is over, so that its end can ring on. */
+  rings: Map<string, number>
 }
 
 /** What is going on while the music plays. */
@@ -188,21 +219,23 @@ export function createEngine(options: EngineOptions = {}): Engine {
   master.gain.value = options.volume ?? 0.8
   master.connect(options.destination ?? context.destination)
 
-  const audio = new Map<string, AudioBuffer>()
+  const audio = new Map<string, Loaded>()
+  const gates = new Map<string, AudioBuffer>()
+  const rooms = new Map<string, Stereo>()
   /** Counts up per asset, so that slow loading can't overwrite what came later. */
   const versions = new Map<string, number>()
   const lanes = new Map<string, Lane>()
   const listeners = new Set<() => void>()
   let cue: Cue | null = null
-  /** The sounds of the cue: its stems, and the tracks of its compositions. The lanes and voices go by their ids. */
+  /** The sounds of the cue: its stems, and the tracks of its arrangements. The lanes and voices go by their ids. */
   let played: PlayedStem[] = []
   let direction: Direction = NO_DIRECTION
   let playback: Playback | null = null
   /** Where start() begins, in beats. */
   let startBeat = 0
   let range: BeatRange | null = null
-  /** Only those that a stem uses, and only while the music plays. */
-  let effects = new Map<EffectKind, Effect>()
+  /** By what they are set to. Only those that a stem uses, and only while the music plays. */
+  let effects = new Map<string, Effect>()
   let disposed = false
 
   const now = () => context.currentTime
@@ -244,15 +277,31 @@ export function createEngine(options: EngineOptions = {}): Engine {
     silence.stop(time)
   }
 
-  const effectSettings = (playing: Cue, kind: EffectKind) =>
-    kind === 'echo' ? JSON.stringify([playing.echo ?? DEFAULT_ECHO, playing.bpm]) : JSON.stringify(playing.reverb ?? DEFAULT_REVERB)
+  /** Something that takes a while to make, and is often asked for again. */
+  function kept<T>(all: Map<string, T>, most: number, key: string, make: () => T): T {
+    const known = all.get(key)
+    if (known) return known
+    const made = make()
+    if (all.size >= most) all.delete(all.keys().next().value as string)
+    all.set(key, made)
+    return made
+  }
 
-  /** Puts the effect itself between its entry and a new way out. */
-  function buildEffect(playing: Cue, kind: EffectKind, entry: GainNode): Effect {
+  /** The effects a stem goes into, by what they are set to: stems that have one set alike share it. */
+  function wantedEffects({ echoes, reverbs }: PlayedStem): Map<string, Wanted> {
+    return new Map<string, Wanted>([
+      ...echoes.map((settings) => [`echo/${settings.beats}/${settings.repeat}`, { kind: 'echo', amount: settings.amount, settings }] as const),
+      ...reverbs.map((settings) => [roomKey(settings), { kind: 'reverb', amount: settings.amount, settings }] as const),
+    ])
+  }
+  const roomKey = ({ seconds, size, tone }: Room) => `reverb/${seconds}/${size}/${tone}`
+
+  function buildEffect(playing: Cue, { kind, settings }: Wanted): Effect {
+    const entry = context.createGain()
     const out = context.createGain()
     out.connect(master)
     if (kind === 'echo') {
-      const { beats, repeat } = playing.echo ?? DEFAULT_ECHO
+      const { beats, repeat } = settings
       const seconds = beats * beatSeconds(playing)
       const keep = echoDamping(context.sampleRate)
       // One delay after the other, and not one that feeds itself: browsers may add a little to every round of that.
@@ -268,7 +317,10 @@ export function createEngine(options: EngineOptions = {}): Engine {
         from = next
       }
     } else {
-      const [left, right] = reverbImpulse(context.sampleRate, (playing.reverb ?? DEFAULT_REVERB).seconds)
+      // A room hears one sound, and gives back two sides.
+      entry.channelCount = 1
+      entry.channelCountMode = 'explicit'
+      const [left, right] = kept(rooms, KEPT_ROOMS, roomKey(settings), () => reverbImpulse(context.sampleRate, settings))
       const impulse = context.createBuffer(2, left.length, context.sampleRate)
       impulse.getChannelData(0).set(left)
       impulse.getChannelData(1).set(right)
@@ -277,7 +329,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
       room.buffer = impulse
       entry.connect(room).connect(out)
     }
-    return { entry, out, settings: effectSettings(playing, kind) }
+    return { entry, out }
   }
 
   function endEffect({ out }: Effect) {
@@ -287,49 +339,52 @@ export function createEngine(options: EngineOptions = {}): Engine {
     after(time + SMOOTHING * 7, () => out.disconnect())
   }
 
-  function effectEntry(playing: Cue, kind: EffectKind): GainNode {
-    const known = effects.get(kind)
-    if (known) return known.entry
-    const entry = context.createGain()
-    if (kind === 'reverb') {
-      // A room hears one sound, and gives back two sides.
-      entry.channelCount = 1
-      entry.channelCountMode = 'explicit'
-    }
-    effects.set(kind, buildEffect(playing, kind, entry))
-    return entry
+  function effectEntry(playing: Cue, key: string, wanted: Wanted): GainNode {
+    const effect = effects.get(key) ?? buildEffect(playing, wanted)
+    effects.set(key, effect)
+    return effect.entry
   }
 
-  /** After an edit: effects with other settings are built anew. */
-  function syncEffects(playing: Cue) {
-    for (const [kind, effect] of effects) {
-      if (effect.settings === effectSettings(playing, kind)) continue
-      effect.entry.disconnect()
+  /** After an edit: ends the effects that no stem of the cue uses any more. */
+  function dropEffects() {
+    const used = new Set(played.flatMap((stem) => [...wantedEffects(stem).keys()]))
+    for (const [key, effect] of effects) {
+      if (used.has(key)) continue
       endEffect(effect)
-      effects.set(kind, buildEffect(playing, kind, effect.entry))
+      effects.delete(key)
+      for (const part of allParts()) {
+        const bus = part.sends.get(key)
+        part.sends.delete(key)
+        if (bus) after(now() + SMOOTHING * 7, () => bus.disconnect())
+      }
     }
   }
 
   /** Gives a voice as much of each effect as its stem asks for. */
   function syncSends(playing: Cue, stem: PlayedStem, part: Part, voice: Voice, isNew: boolean) {
-    for (const kind of EFFECTS) {
-      const amount = stem[kind] ?? 0
-      let send = voice.sends.get(kind)
+    const wanted = wantedEffects(stem)
+    for (const [key, send] of voice.sends) {
+      if (wanted.has(key)) continue
+      send.gain.setTargetAtTime(0, now(), SMOOTHING)
+      voice.sends.delete(key)
+      after(now() + SMOOTHING * 7, () => send.disconnect())
+    }
+    for (const [key, one] of wanted) {
+      let send = voice.sends.get(key)
       if (!send) {
-        if (amount === 0) continue
-        let bus = part.sends.get(kind)
+        let bus = part.sends.get(key)
         if (!bus) {
           bus = context.createGain()
-          bus.connect(effectEntry(playing, kind))
+          bus.connect(effectEntry(playing, key, one))
           applyLane(bus, part.lane, now())
-          part.sends.set(kind, bus)
+          part.sends.set(key, bus)
         }
         send = context.createGain()
-        send.gain.value = isNew ? amount : 0
+        send.gain.value = isNew ? one.amount : 0
         voice.trim.connect(send).connect(bus)
-        voice.sends.set(kind, send)
+        voice.sends.set(key, send)
       }
-      if (!isNew) send.gain.setTargetAtTime(amount, now(), SMOOTHING)
+      if (!isNew) send.gain.setTargetAtTime(one.amount, now(), SMOOTHING)
     }
   }
 
@@ -376,40 +431,105 @@ export function createEngine(options: EngineOptions = {}): Engine {
 
   const barsKey = ({ track }: PlayedStem) => (track && track.bars.length < track.of ? JSON.stringify([track.bars, track.of]) : '')
 
-  /** A loop that is 1 in the bars of a track and 0 in the others. Null when it is heard in all of them. */
-  function makeGate(playing: Cue, stem: PlayedStem): AudioBufferSourceNode | null {
-    const { track } = stem
-    if (!track || barsKey(stem) === '') return null
+  /** A loop that is 1 in some of its bars and 0 in the others. */
+  function gateFor(playing: Cue, bars: readonly number[], of: number): Round {
     const [bar, beat] = [barSeconds(playing), beatSeconds(playing)]
-    const seconds = range ? (range.to - range.from) * beat : track.of * bar
-    const levels = barGate(track, bar, GATE_RATE, range ? range.from * beat : 0, seconds)
-    const gate = context.createBufferSource()
-    gate.buffer = context.createBuffer(1, levels.length, GATE_RATE)
-    gate.buffer.copyToChannel(levels, 0)
-    gate.loop = true
-    gate.loopStart = 0
-    gate.loopEnd = seconds
-    return gate
+    const [from, seconds] = range ? [range.from * beat, (range.to - range.from) * beat] : [0, of * bar]
+    const buffer = kept(gates, KEPT_GATES, JSON.stringify([bars, of, bar, from, seconds]), () => {
+      const levels = barGate({ bars, of }, bar, GATE_RATE, from, seconds)
+      const gate = context.createBuffer(1, levels.length, GATE_RATE)
+      gate.copyToChannel(levels, 0)
+      return gate
+    })
+    return { buffer, seconds }
   }
 
-  function startVoice(playing: Cue, stem: PlayedStem, part: Part) {
-    const buffer = audio.get(stem.assetId)
-    if (!buffer) return
-    const { seconds: own, bars: ownBars } = fitLength(playing, buffer.duration)
+  /** The bars in which what rings on from the end of the loop is to be heard, out of `of`. */
+  function ringing({ beatsPerBar }: Cue, { track }: PlayedStem, own: number): { bars: number[]; of: number } {
+    const period = track?.of ?? own
+    const bars = ringBars(track?.bars ?? Array.from({ length: period }, (_, bar) => bar), period, own)
+    if (!range) return { bars, of: period }
+    const [from, to] = [range.from / beatsPerBar, range.to / beatsPerBar]
+    const rounds = (to - from) / period
+    if (Math.abs(rounds - Math.round(rounds)) < 1e-6) return { bars, of: period }
+    // The range jumps back into the middle of a round, so the end of the loop doesn't come before that one.
+    const of = Math.max(1, Math.ceil(to / period - 1e-6)) * period
+    const whole = Math.floor(from / period + 1e-6) * period
+    const start = whole + Math.floor((from - whole) / own + 1e-6) * own
+    const all = Array.from({ length: of }, (_, bar) => bar)
+    return { bars: all.filter((bar) => bars.includes(bar % period) && !(bar >= start && bar < Math.min(start + own, whole + period))), of }
+  }
+
+  function prepareSound(playing: Cue, stem: PlayedStem): Sound | null {
+    const loaded = audio.get(stem.assetId)
+    if (!loaded) return null
     const beat = beatSeconds(playing)
-    // A composition starts its stems anew each time around. For one that fits into it, that is the same as going on.
-    const isOdd = stem.track !== undefined && stem.track.of % ownBars !== 0
-    const whole = isOdd && stem.track ? stem.track.of * barSeconds(playing) : own
+    const { track } = stem
+    const { seconds: own, bars } = fitLength(playing, loaded.buffer.duration)
+    // An arrangement starts its stems anew each time around. For one that fits into it, that is the same as going on.
+    const isOdd = track !== undefined && track.of % bars !== 0
+    const whole = isOdd ? track.of * barSeconds(playing) : own
     const seconds = range ? (range.to - range.from) * beat : whole
+    const fit = (buffer: AudioBuffer): Round => ({
+      buffer: range || isOdd ? cutRange(buffer, own, range ? range.from * beat : 0, seconds, whole) : atLeast(buffer, seconds), seconds,
+    })
+    const rings = loaded.ring ? ringing(playing, stem, bars) : { bars: [], of: 1 }
+    return {
+      own,
+      whole,
+      loop: fit(loaded.buffer),
+      gate: track && track.bars.length < track.of ? gateFor(playing, track.bars, track.of) : null,
+      ring: loaded.ring && rings.bars.length > 0
+        ? { loop: fit(loaded.ring), gate: rings.bars.length < rings.of ? gateFor(playing, rings.bars, rings.of) : null }
+        : null,
+    }
+  }
+
+  /** When the round of a stem's own loop is over that is on at the time `at`. */
+  function roundEnd(playing: Cue, { own, whole, loop: { seconds } }: Sound, origin: number, at: number): number {
+    const from = range ? range.from * beatSeconds(playing) : 0
+    // A little later, as a time just before the end is one that was rounded.
+    const into = (Math.max(0, at - origin) + RING_LEAD) % seconds
+    const inside = (from + into) % whole
+    const next = Math.min(whole, (Math.floor(inside / own) + 1) * own)
+    return at + RING_LEAD + Math.min(next - inside, seconds - into)
+  }
+
+  function startVoice(playing: Cue, stem: PlayedStem, part: Part, sound = prepareSound(playing, stem)) {
+    if (!sound) return
     const fader = context.createGain()
     const trim = context.createGain()
-    const source = context.createBufferSource()
-    source.buffer = range || isOdd ? cutRange(buffer, own, range ? range.from * beat : 0, seconds, whole) : atLeast(buffer, seconds)
-    source.loop = true
-    source.loopStart = 0
-    source.loopEnd = seconds
+    const looped = ({ buffer, seconds }: Round) => {
+      const source = context.createBufferSource()
+      source.buffer = buffer
+      source.loop = true
+      source.loopStart = 0
+      source.loopEnd = seconds
+      return source
+    }
+    const source = looped(sound.loop)
+    const sources = [source]
+    const behind = (from: AudioNode, gate: Round | null): AudioNode => {
+      if (!gate) return from
+      const opener = looped(gate)
+      sources.push(opener)
+      const door = context.createGain()
+      door.gain.value = 0
+      opener.connect(door.gain)
+      return from.connect(door)
+    }
     const filters = new Map<FilterKind, BiquadFilterNode>()
     let last: AudioNode = source
+    let ringGain: GainNode | null = null
+    if (sound.ring) {
+      const both = context.createGain()
+      const ring = looped(sound.ring.loop)
+      sources.push(ring)
+      ringGain = context.createGain()
+      behind(ring, sound.ring.gate).connect(ringGain).connect(both)
+      source.connect(both)
+      last = both
+    }
     for (const [kind, hertz] of activeFilters(stem)) {
       const filter = context.createBiquadFilter()
       filter.type = kind === 'lowCut' ? 'highpass' : 'lowpass'
@@ -418,22 +538,21 @@ export function createEngine(options: EngineOptions = {}): Engine {
       last = last.connect(filter)
       filters.set(kind, filter)
     }
-    const gate = makeGate(playing, stem)
-    if (gate) {
-      const door = context.createGain()
-      door.gain.value = 0
-      gate.connect(door.gain)
-      last = last.connect(door)
-    }
-    last.connect(fader).connect(trim).connect(part.gain)
+    behind(last, sound.gate).connect(fader).connect(trim).connect(part.gain)
 
     // Together with its part. One that comes later begins as far into its loop as if it had been there all along.
     const time = now()
     const at = Math.max(part.begin, toFrame(time + LEAD))
-    const into = (loop: number) => Math.max(0, toFrame((at - part.origin) % loop))
-    source.start(at, into(seconds))
-    gate?.start(at, into(gate.loopEnd))
-    const voice: Voice = { assetId: stem.assetId, source, filters, fader, trim, sends: new Map(), gate, bars: barsKey(stem) }
+    for (const one of sources) one.start(at, Math.max(0, toFrame((at - part.origin) % one.loopEnd)))
+    // One that takes the place of another, as after an edit, goes on ringing.
+    const ringsFrom = part.rings.get(stem.id) ?? roundEnd(playing, sound, part.origin, at)
+    part.rings.set(stem.id, ringsFrom)
+    if (ringGain && ringsFrom > at) {
+      ringGain.gain.value = 0
+      ringGain.gain.setValueAtTime(0, time)
+      ringGain.gain.setValueAtTime(1, ringsFrom - RING_LEAD)
+    }
+    const voice: Voice = { assetId: stem.assetId, sources, filters, fader, trim, sends: new Map(), bars: barsKey(stem) }
     part.voices.set(stem.id, voice)
     syncSends(playing, stem, part, voice, true)
     if (at === part.begin) trim.gain.value = stem.volume
@@ -444,12 +563,12 @@ export function createEngine(options: EngineOptions = {}): Engine {
     applyLane(fader, lanes.get(stem.id) ?? steadyLane(0), time)
   }
 
-  function openPart(playing: Cue, section: string | null, origin: number, at: number, lane: Lane): Part {
+  function openPart(playing: Cue, section: string | null, origin: number, at: number, lane: Lane, sounds?: ReadonlyMap<string, Sound | null>): Part {
     const gain = context.createGain()
     gain.connect(master)
-    const part: Part = { section, origin, begin: toFrame(at), gain, lane, sends: new Map(), voices: new Map() }
+    const part: Part = { section, origin, begin: toFrame(at), gain, lane, sends: new Map(), voices: new Map(), rings: new Map() }
     applyLane(gain, lane, now())
-    for (const stem of played) if ((stem.section ?? null) === section) startVoice(playing, stem, part)
+    for (const stem of played) if ((stem.section ?? null) === section) startVoice(playing, stem, part, sounds?.get(stem.id))
     return part
   }
 
@@ -462,22 +581,19 @@ export function createEngine(options: EngineOptions = {}): Engine {
     const { gain } = voice.trim
     gain.cancelScheduledValues(time)
     gain.setTargetAtTime(0, time, SMOOTHING)
-    voice.source.onended = () => {
+    const [source] = voice.sources
+    if (source) source.onended = () => {
       voice.trim.disconnect()
       for (const send of voice.sends.values()) send.disconnect()
     }
-    voice.source.stop(time + SMOOTHING * 7)
-    voice.gate?.stop(time + SMOOTHING * 7)
+    for (const one of voice.sources) one.stop(time + SMOOTHING * 7)
   }
 
   /** Ends a part that can't be heard, because it has faded out or never began. */
   function dropPart(part: Part) {
     part.gain.disconnect()
     for (const send of part.sends.values()) send.disconnect()
-    for (const { source, gate } of part.voices.values()) {
-      source.stop()
-      gate?.stop()
-    }
+    for (const { sources } of part.voices.values()) for (const source of sources) source.stop()
   }
 
   function stopParts() {
@@ -536,7 +652,6 @@ export function createEngine(options: EngineOptions = {}): Engine {
   /** Starts the voices that are missing, and gives all of them their stem's volume. */
   function syncVoices() {
     if (!cue) return
-    syncEffects(cue)
     for (const part of allParts()) {
       for (const stem of played) {
         if ((stem.section ?? null) !== part.section) continue
@@ -556,6 +671,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
         }
       }
     }
+    dropEffects()
   }
 
   /** Lanes for the stems of the cue, at what the states ask for now. */
@@ -564,14 +680,14 @@ export function createEngine(options: EngineOptions = {}): Engine {
     if (cue) for (const [id, volume] of wantedVolumes(cue)) lanes.set(id, steadyLane(volume))
   }
 
-  /** What the states ask for: of every sound, and of the compositions as a whole, which have no voice but are shown. */
+  /** What the states ask for: of every sound, and of the arrangements as a whole, which have no voice but are shown. */
   function wantedVolumes(playing: Cue): Map<string, number> {
     const mix = resolveMix(playing, direction)
-    const whole = playing.stems.filter(({ composition }) => composition).map(({ id }) => [id, mix.get(id) ?? 0] as const)
+    const whole = playing.stems.filter(({ arrangement }) => arrangement).map(({ id }) => [id, mix.get(id) ?? 0] as const)
     return new Map([...whole, ...resolvePlayed(playing, played, direction)])
   }
 
-  /** The sounds that play a stem: the stem by itself, and the tracks of compositions. */
+  /** The sounds that play a stem: the stem by itself, and the tracks of arrangements. */
   const soundsOf = (id: string) => played.filter((one) => (one.track?.stem ?? one.id) === id)
 
   /**
@@ -585,7 +701,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
     const changes: Changes = { stems: [], section: null }
     if (!cue) return changes
     const time = now()
-    // One that is only handed over, from itself to a composition or back, doesn't change.
+    // One that is only handed over, from itself to an arrangement or back, doesn't change.
     const loudest = (id: string) => Math.max(0, ...soundsOf(id).map((one) => laneTarget(lanes.get(one.id) ?? steadyLane(0))))
     const shared = new Map(played.flatMap(({ track }) => (track ? [[track.stem, loudest(track.stem)] as const] : [])))
     for (const [id, to] of wantedVolumes(cue)) {
@@ -624,13 +740,18 @@ export function createEngine(options: EngineOptions = {}): Engine {
 
   function begin(beat = startBeat) {
     if (!cue) return
+    const playing = cue
+    resetLanes()
+    const section = resolveSection(playing, direction)
+    // Minutes of audio may have to be put together for this. Only then is it known when the music can begin.
+    const heard = played.filter((stem) => stem.section === undefined || stem.section === section)
+    const sounds = new Map(heard.map((stem) => [stem.id, prepareSound(playing, stem)] as const))
+    for (const stem of heard) if (sounds.get(stem.id)) for (const [key, wanted] of wantedEffects(stem)) effectEntry(playing, key, wanted)
     const time = now()
     const at = toFrame(time + START_DELAY)
     const first = range && (beat < range.from || beat >= range.to) ? range.from : beat
-    const start = at - (first - (range?.from ?? 0)) * beatSeconds(cue)
-    resetLanes()
-    const section = resolveSection(cue, direction)
-    const open = (id: string | null) => openPart(cue as Cue, id, start, at, first === 0 ? steadyLane(1) : retarget(steadyLane(0), 1, time, at, SEEK_FADE))
+    const start = at - (first - (range?.from ?? 0)) * beatSeconds(playing)
+    const open = (id: string | null) => openPart(playing, id, start, at, first === 0 ? steadyLane(1) : retarget(steadyLane(0), 1, time, at, SEEK_FADE), sounds)
     playback = { start, begin: at, base: open(null), current: section === null ? null : open(section), change: null, ending: [] }
   }
 
@@ -666,11 +787,11 @@ export function createEngine(options: EngineOptions = {}): Engine {
   }
 
   function stemSnapshot(playing: Cue, stem: Stem, time: number): StemSnapshot {
-    if (stem.composition) {
-      const loaded = played.every((one) => one.track?.composition !== stem.id || audio.has(one.assetId))
+    if (stem.arrangement) {
+      const loaded = played.every((one) => one.track?.arrangement !== stem.id || audio.has(one.assetId))
       return { ...soundSnapshot(stem, time), loaded, resting: false }
     }
-    // By itself or in a composition: what is heard, or will be.
+    // By itself or in an arrangement: what is heard, or will be.
     const sounds = soundsOf(stem.id).map((one) => ({ one, ...soundSnapshot(one, time) }))
     const value = Math.max(0, ...sounds.map((sound) => sound.value))
     const target = Math.max(0, ...sounds.map((sound) => sound.target))
@@ -708,6 +829,22 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return now() - (Number.isFinite(latency) ? latency : 0)
   }
 
+  /** The first round of a loop, and what is added to it in the others. */
+  function apart(loop: AudioBuffer, first: AudioBuffer): Loaded {
+    if (first.length !== loop.length || first.numberOfChannels !== loop.numberOfChannels || first.sampleRate !== loop.sampleRate) {
+      throw new Error('The first round must be as long as the loop, with as many channels')
+    }
+    const ring = context.createBuffer(loop.numberOfChannels, loop.length, loop.sampleRate)
+    let most = 0
+    for (let channel = 0; channel < loop.numberOfChannels; channel++) {
+      const once = first.getChannelData(channel)
+      const rest = loop.getChannelData(channel).map((value, i) => value - (once[i] as number))
+      for (const value of rest) most = Math.max(most, Math.abs(value))
+      ring.copyToChannel(rest, channel)
+    }
+    return most < RING_LEAST ? { buffer: loop, ring: null } : { buffer: first, ring }
+  }
+
   async function decode(input: AudioInput): Promise<AudioBuffer> {
     if (typeof AudioBuffer !== 'undefined' && input instanceof AudioBuffer) return input
     let bytes: ArrayBuffer
@@ -725,14 +862,15 @@ export function createEngine(options: EngineOptions = {}): Engine {
   return {
     context,
 
-    async setAudio(assetId, input) {
+    async setAudio(assetId, input, first) {
       const version = bumpVersion(assetId)
       const buffer = await decode(input)
+      const loaded = first ? apart(buffer, first) : { buffer, ring: null }
       if (!disposed && versions.get(assetId) === version) {
         for (const part of allParts()) {
           for (const [id, voice] of part.voices) if (voice.assetId === assetId) stopVoice(part, id)
         }
-        audio.set(assetId, buffer)
+        audio.set(assetId, loaded)
         syncVoices()
         notify()
       }

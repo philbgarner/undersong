@@ -1,18 +1,22 @@
 import type { Grid, Stereo } from '../../src/index.ts'
-import type { Composition, Ingredient, Pattern } from '../../src/synth/index.ts'
-import type { Bench } from './bench.ts'
+import type { Arrangement, Ingredient, Pattern } from '../../src/synth/index.ts'
 
 /** What the worker is to make: a loop from notes, or a mix of other sounds. */
 export type Job = { grid: Grid; sampleRate: number } & (
   | { kind: 'pattern'; pattern: Pattern }
-  | { kind: 'composition'; composition: Composition; ingredients: ReadonlyMap<string, Ingredient>; effects: Pick<Bench, 'echo' | 'reverb'> }
+  | { kind: 'arrangement'; arrangement: Arrangement; ingredients: ReadonlyMap<string, Ingredient> }
 )
+/** What was made. Of notes also the first time around, when nothing rings on from the end of the loop yet. */
+export interface Made {
+  loop: Stereo
+  first?: Stereo
+}
 export type Question = Job & { id: number }
-export type Answer = { id: number; sound: Stereo } | { id: number; error: string }
+export type Answer = { id: number; sound: Made } | { id: number; error: string }
 
 let worker: Worker | null = null
 let count = 0
-const waiting = new Map<number, { resolve(sound: Stereo): void; reject(error: Error): void }>()
+const waiting = new Map<number, { resolve(sound: Made): void; reject(error: Error): void }>()
 
 function startWorker(): Worker {
   const started = new Worker(new URL('./loop.worker.ts', import.meta.url), { type: 'module' })
@@ -32,7 +36,7 @@ function startWorker(): Worker {
 }
 
 /** Worked out beside the page, so that the screen doesn't stop meanwhile. */
-export function render(job: Job): Promise<Stereo> {
+export function render(job: Job): Promise<Made> {
   worker ??= startWorker()
   const id = count++
   const question: Question = { ...job, id }

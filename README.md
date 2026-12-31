@@ -60,20 +60,24 @@ cue = addState(cue, { id: 'base', name: 'Base', section: 'calm' })
 
 ```ts
 cue = updateStem(cue, 'flute', { lowCut: 200, highCut: 4000 })               // in hertz: takes away what is below and above
-cue = updateStem(cue, 'flute', { echo: 0.3, reverb: 0.5 })                 // how much of it goes in, from 0 to 1
-cue = { ...cue, echo: { beats: 0.75, repeat: 0.4 }, reverb: { seconds: 3 } } // the same for every stem of the cue
+cue = updateStem(cue, 'flute', {
+  echo: { amount: 0.3, beats: 0.75, repeat: 0.4 },                          // how much goes in, from 0 to 1, and how it comes back
+  reverb: { amount: 0.5, ...ROOMS.find(({ id }) => id === 'hall').room },   // or seconds, size and tone of your own
+})
 ```
+
+Every stem has its own. Those that are set alike share one echo or room, which saves work for the computer.
 
 Echo and reverb come after the filters and the fades, so they ring on when a stem or a section goes. A cue whose stems use none costs nothing extra.
 
-## Compositions
+## Arrangements
 
-A composition is a stem that plays other stems, each in its own bars. It is played live, not as a finished mix, so it follows events too.
+An arrangement is a stem that plays other stems, each in its own bars. It is played live, not as a finished mix, so it follows events too.
 
 ```ts
 cue = addStem(cue, {
   name: 'tide',
-  composition: {
+  arrangement: {
     bars: 32,
     tracks: [
       { stem: 'pad', volume: 0.5, bars: [0, 1, 2, 3] },
@@ -85,9 +89,9 @@ cue = addStem(cue, {
 
 - States and rules start and stop it like any other stem, and also next to others.
 - While it plays, its stems are heard only as a part of it, in its bars. Without it, they play by themselves as their states say.
-- Two compositions that play together both play a stem that they share.
-- A track has a volume of its own, and the stem's filters, echo and reverb. Those of the composition work on all of it.
-- A composition can't play another one.
+- Two arrangements that play together both play a stem that they share.
+- A track has a volume of its own, and the stem's filters, echo and reverb. Those of the arrangement work on all of it.
+- An arrangement can't play another one.
 - `chooseStems(cue, ['tide', 'whistle'])` gives the cue with only those, for a level that wants just a part of the music. They still
   follow the events, and one that nothing would start plays from the beginning.
 - `heardSounds(cue, [['enter', '1']])` tells what is heard after these events, and how loud.
@@ -107,13 +111,18 @@ const file = await encodeLoop(sound)                                        // a
 
 - `setChord` and `fillChords` write chords in the key of the pattern as ordinary notes. Each one is turned so that its voices move little.
 - `copyNotes` takes the notes and chords between two steps. `placeClip` says where they would go, and `pasteNotes` puts them there, also into another loop.
+- `notesInBox`, `moveNotes`, `resizeNotes`, `removeNotes` and `copySelected` work on some notes at once, for an editor where notes can be selected.
+- `setKey` takes one of the `SCALES`, from pentatonic to whole tone.
+- A pattern has an `echo` and a `reverb` like a stem, but they are in its sound. `setDrumSend` says how much of each a drum gets of that.
 - `setNoteEffect` gives one note what trackers have: a slide, arpeggio, vibrato, retrigger, volume slide, note cut or note delay.
   `NOTE_EFFECTS` has the limits of each.
 - `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.
-- What rings on past the end is at the start of the loop, so it repeats without a seam. The ogg file keeps that.
-- `setHeard` says in which bars of a composition a stem plays. `mixComposition` makes one loop of it, for a file. That is a fixed mix, with
+- What rings on past the end is at the start of the loop, so it repeats without a seam. The ogg file keeps that, also for the first time around.
+  `renderRounds` gives that `first` round apart. With `engine.setAudio(id, loop, first)`, both as an AudioBuffer, the end of the loop is heard
+  only where it was played just before.
+- `setHeard` says in which bars of an arrangement a stem plays. `mixArrangement` makes one loop of it, for a file. That is a fixed mix, with
   every track in it whatever its states, and it is turned down where it would be too loud.
-- `encodeLoop` uses the browser's own Opus encoder. Where `canEncodeOgg()` says no, there is `wavFile`.
+- `encodeLoop` uses the browser's own Opus encoder. Where `canEncodeOgg()` says no, there is `wavFile`, with 16 or 24 bits.
 - In a project, an asset can have the `pattern` it was made from, so that it can be edited again. A game doesn't need to look at it.
 
 ## Projects
@@ -121,7 +130,7 @@ const file = await encodeLoop(sound)                                        // a
 A project is one or more cues and the sounds they use. It can be written in two ways, with the same content:
 
 - **A project file**, `name.undersong.zip`: everything in one file. It is a plain zip with `project.json`, the folder
-  `audio/`, and `CREDITS.txt` if the composer wrote any credits.
+  `audio/`, `sources/` with the sounds that tones were cut from, and `CREDITS.txt` if the composer wrote any credits.
 - **The settings alone**, `name.undersong.json`: only that `project.json`, for a game or editor that keeps the sounds itself.
 
 ```ts
@@ -136,6 +145,8 @@ engine.setCue(settings.cues[0])
 
 `credits`, when there, is what the composer wants to be said about the music: show it in your game. It is in both files, and an edited
 `CREDITS.txt` counts for more than the copy in `project.json`.
+
+`sources/` is only for editing: a game needn't read it. `unpackSources` does.
 
 `assets` gives each sound an `id`, which stems use, and its `file` name. Reading checks everything, and throws with what is wrong.
 
@@ -152,8 +163,10 @@ engine.setCue(settings.cues[0])
 Try it at <https://philbgarner.github.io/undersong/>.
 
 A test bench: drop files in, choose which area each one plays in, and press the area buttons as a game would send events.
-Without files, make loops there: pick a sound and click notes into a grid.
-"New composition" puts stems together bar by bar into one longer piece. A stem of an area is heard in it only while that area is on.
+Without files, make loops there: pick a sound and click notes into a grid. The pencil (B) writes them, the arrow (V) selects and moves them.
+The keys A to ' and the row above play the sound like a piano, and Z and X change the octave.
+Space plays and stops. Every slider has its value beside it, which can be typed.
+"New arrangement" puts stems together bar by bar into one longer piece. A stem of an area is heard in it only while that area is on.
 
 ```bash
 npm install

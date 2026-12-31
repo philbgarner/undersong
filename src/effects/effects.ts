@@ -1,10 +1,47 @@
 // Filters, echo and reverb as plain calculations. The engine builds the same filters and echo from audio nodes and plays reverbImpulse, and
 // the synth runs these over its samples, so both sound alike.
 import type { Echo, Reverb, Stem } from '../model/types.ts'
-import { FILTER_HERTZ } from '../model/limits.ts'
+import { ECHO_BEATS, ECHO_REPEAT_MAX, FILTER_HERTZ, REVERB_SECONDS, REVERB_SIZE, REVERB_TONE } from '../model/limits.ts'
 
-export const DEFAULT_ECHO: Echo = { beats: 0.75, repeat: 0.4 }
-export const DEFAULT_REVERB: Reverb = { seconds: 2 }
+/** What an effect is set to when a sound has none. */
+export const DEFAULT_ECHO: Echo = { amount: 0, beats: 0.75, repeat: 0.4 }
+export const DEFAULT_REVERB: Reverb = { amount: 0, seconds: 2, size: 1, tone: 0.7 }
+
+/** A reverb without how much goes into it. Sounds in the same room can share one. */
+export type Room = Omit<Reverb, 'amount'>
+
+/** Places to begin with. */
+export const ROOMS: readonly { id: string; name: string; room: Room }[] = [
+  { id: 'small', name: 'Small room', room: { seconds: 0.5, size: 0.4, tone: 0.6 } },
+  { id: 'corridor', name: 'Corridor', room: { seconds: 1.3, size: 0.6, tone: 0.9 } },
+  { id: 'room', name: 'Large room', room: { seconds: 2, size: 1, tone: 0.7 } },
+  { id: 'hall', name: 'Hall', room: { seconds: 3.2, size: 1.9, tone: 0.55 } },
+  { id: 'cave', name: 'Cave', room: { seconds: 5.5, size: 2.5, tone: 0.3 } },
+]
+
+const isGood = (value: number, { min, max }: { min: number; max: number }) => value >= min && value <= max
+const SHARE = { min: 0, max: 1 }
+
+/** What is wrong with the effects of `what`, in words. */
+export function effectProblems({ echo, reverb }: { echo?: Echo | undefined; reverb?: Reverb | undefined }, what: string): string[] {
+  const checks: [ok: boolean, problem: string][] = []
+  if (echo) {
+    checks.push(
+      [isGood(echo.amount, SHARE), `The echo of ${what} must be from 0 to 1`],
+      [isGood(echo.beats, ECHO_BEATS), `The echo of ${what} must take from ${ECHO_BEATS.min} to ${ECHO_BEATS.max} beats`],
+      [isGood(echo.repeat, { min: 0, max: ECHO_REPEAT_MAX }), `The repeat of the echo of ${what} must be from 0 to ${ECHO_REPEAT_MAX}`],
+    )
+  }
+  if (reverb) {
+    checks.push(
+      [isGood(reverb.amount, SHARE), `The reverb of ${what} must be from 0 to 1`],
+      [isGood(reverb.seconds, REVERB_SECONDS), `The reverb of ${what} must take from ${REVERB_SECONDS.min} to ${REVERB_SECONDS.max} seconds`],
+      [isGood(reverb.size, REVERB_SIZE), `The room size of ${what} must be from ${REVERB_SIZE.min} to ${REVERB_SIZE.max}`],
+      [isGood(reverb.tone, REVERB_TONE), `The room tone of ${what} must be from ${REVERB_TONE.min} to ${REVERB_TONE.max}`],
+    )
+  }
+  return checks.flatMap(([ok, problem]) => (ok ? [] : [problem]))
+}
 
 /** Two channels of the same length. */
 export type Stereo = readonly [left: Float32Array, right: Float32Array]
@@ -37,28 +74,26 @@ const ALL_PASSES = [0.0126, 0.01, 0.00773, 0.0051]
 /** The right side has slightly longer ones, which makes it wide. */
 const SPREAD = 0.00052
 const PRE_DELAY = 0.012
-/** How much of the high end every round loses. */
-const DAMPING = 0.3
 
-function reverbSide(input: Float32Array, sampleRate: number, seconds: number, spread: number): Float32Array {
+function reverbSide(input: Float32Array, sampleRate: number, { seconds, size, tone }: Room, spread: number): Float32Array {
   const sum = new Float32Array(input.length)
-  const pre = Math.round(PRE_DELAY * sampleRate)
+  const pre = Math.round(PRE_DELAY * size * sampleRate)
   for (const length of COMBS) {
-    const line = new Float32Array(Math.round((length + spread) * sampleRate))
+    const line = new Float32Array(Math.round((length * size + spread) * sampleRate))
     // 60 dB less after `seconds`.
     const back = 10 ** ((-3 * line.length) / sampleRate / seconds)
     let at = 0
     let dull = 0
     for (let i = pre; i < sum.length; i++) {
       const out = line[at] as number
-      dull = out * (1 - DAMPING) + dull * DAMPING
+      dull = out * tone + dull * (1 - tone)
       line[at] = (input[i - pre] as number) + dull * back
       if (++at === line.length) at = 0
       sum[i] = (sum[i] as number) + out
     }
   }
   for (const length of ALL_PASSES) {
-    const line = new Float32Array(Math.round((length + spread) * sampleRate))
+    const line = new Float32Array(Math.round((length * size + spread) * sampleRate))
     let at = 0
     for (let i = 0; i < sum.length; i++) {
       const held = line[at] as number
@@ -71,9 +106,9 @@ function reverbSide(input: Float32Array, sampleRate: number, seconds: number, sp
   return sum
 }
 
-const both = (input: Float32Array, sampleRate: number, seconds: number): Stereo => [
-  reverbSide(input, sampleRate, seconds, 0),
-  reverbSide(input, sampleRate, seconds, SPREAD),
+const both = (input: Float32Array, sampleRate: number, room: Room): Stereo => [
+  reverbSide(input, sampleRate, room, 0),
+  reverbSide(input, sampleRate, room, SPREAD),
 ]
 
 function scale(sound: Stereo, factor: number): Stereo {
@@ -88,30 +123,30 @@ function level(impulse: Stereo): number {
   return energy > 0 ? Math.sqrt(2 / energy) : 0
 }
 
-function clickResponse(sampleRate: number, seconds: number): Stereo {
-  const click = new Float32Array(Math.ceil((seconds + PRE_DELAY + 0.1) * sampleRate))
+function clickResponse(sampleRate: number, room: Room): Stereo {
+  const click = new Float32Array(Math.ceil((room.seconds + PRE_DELAY * room.size + 0.1) * sampleRate))
   click[0] = 1
-  return both(click, sampleRate, seconds)
+  return both(click, sampleRate, room)
 }
 
 /** What a single click sounds like in the room, to convolve with. */
-export function reverbImpulse(sampleRate: number, seconds: number): Stereo {
-  const impulse = clickResponse(sampleRate, seconds)
+export function reverbImpulse(sampleRate: number, room: Room): Stereo {
+  const impulse = clickResponse(sampleRate, room)
   return scale(impulse, level(impulse))
 }
 
-/** The level of the last room asked for: it is the same for every loop. */
+/** The level of the last room asked for: it is the same for every sound in it. */
 let lastLevel = { room: '', value: 0 }
 
-function roomLevel(sampleRate: number, seconds: number): number {
-  const room = `${sampleRate}/${seconds}`
-  if (lastLevel.room !== room) lastLevel = { room, value: level(clickResponse(sampleRate, seconds)) }
+function roomLevel(sampleRate: number, { seconds, size, tone }: Room): number {
+  const room = `${sampleRate}/${seconds}/${size}/${tone}`
+  if (lastLevel.room !== room) lastLevel = { room, value: level(clickResponse(sampleRate, { seconds, size, tone })) }
   return lastLevel.value
 }
 
 /** Only the reverb, without the sound itself. As long as the input, which is one channel. */
-export function reverb(input: Float32Array, sampleRate: number, seconds: number): Stereo {
-  return scale(both(input, sampleRate, seconds), roomLevel(sampleRate, seconds))
+export function reverb(input: Float32Array, sampleRate: number, room: Room): Stereo {
+  return scale(both(input, sampleRate, room), roomLevel(sampleRate, room))
 }
 
 export type FilterKind = 'lowCut' | 'highCut'

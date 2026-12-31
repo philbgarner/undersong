@@ -9,16 +9,19 @@
    - A rule editor in the studio, for any event, state and priority. Until then it only opens projects that its area buttons can show.
 4. **Making loops,** before the rule editor:
    - Find BPM (done): the studio suggests tempos from the lengths of the files.
-   - Echo and reverb (done): an amount per stem, and one echo and one room per cue.
-   - Low cut and high cut (done): two filters per stem, which compositions use too.
+   - Echo and reverb (done): each stem and loop has its own, and each drum an amount. Stems that are set alike share one.
+   - Low cut and high cut (done): two filters per stem, which arrangements use too.
    - A synth in the library and a note grid in the studio (done): its loops are ordinary stems. The presets still need a composer's ear.
    - Chords in the key of a loop, an envelope that can be drawn, and a short piece of any sound as the wave (done).
+   - Selecting notes to move, copy and stretch them, and a piano on the computer's keys to try a sound (done). Not yet: recording what is played.
    - Effects for single notes, as in a tracker (done). Not yet: a note that plays only in some rounds, or from the middle of a sound.
-   - Compositions (done): stems put together bar by bar, played live, so that a stem of an area comes and goes with it. Not yet: a composition in
+   - Arrangements (done): stems put together bar by bar, played live, so that a stem of an area comes and goes with it. Not yet: an arrangement in
      another one.
    - Saving them as ogg (done): measured in Chromium only. Other browsers get WAV if they have no Opus encoder.
-5. **ac-dc-edit** plays projects since `v0.1.0`. Next: a release with live compositions, and there the map designer chooses which compositions
+5. **ac-dc-edit** plays projects since `v0.1.0`. Next: a release (0.3.0) with live arrangements and
+   version 2 of the project format, which is the only one it reads, and there the map designer chooses which arrangements
    and stems of a piece play on a level.
-6. **Later:** one-shot stingers, tempo changes, effects that change with the area.
+6. **Later:** one-shot stingers, tempo changes, effects that change with the area, playing an arrangement by hand.
+   The layout of the synth's settings waits for the musician's design.
 
 Open: the music so far repeats a phrase of 16 s or less four times per file. Shorter files would take a quarter of the memory.

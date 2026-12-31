@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { addRule, addSection, addState, addStem, createCue } from '../model/ops.ts'
-import { parseProject, serializeProject, uniqueFileName, type Project } from '../model/project.ts'
-import { packProject, unpackProject } from './projectFile.ts'
+import { parseProject, PROJECT_VERSION, serializeProject, uniqueFileName, type Project } from '../model/project.ts'
+import { createPattern, cutTone, changeInstrument, PRESETS } from '../synth/index.ts'
+import { packProject, unpackProject, unpackSources } from './projectFile.ts'
 import { readZip, writeZip } from './zip.ts'
 
 let cue = addSection(createCue({ id: 'crypt', name: 'Crypt ♪' }), { name: 'a', bars: 4 })
@@ -26,7 +27,8 @@ describe('project.json', () => {
   it('says what is wrong with another file', () => {
     expect(() => parseProject('hello')).toThrow(/JSON/)
     expect(() => parseProject('{}')).toThrow(/not an undersong project/)
-    expect(broken((json) => Object.assign(json, { version: 2 }))).toThrow(/newer/)
+    expect(broken((json) => Object.assign(json, { version: PROJECT_VERSION + 1 }))).toThrow(/newer/)
+    expect(broken((json) => Object.assign(json, { version: PROJECT_VERSION - 1 }))).toThrow(/older/)
     expect(broken((json: any) => delete json.cues[0].bpm)).toThrow('The project, cues 1 has no number "bpm"')
     expect(broken((json: any) => (json.cues[0].states[0].mix.y = 'loud'))).toThrow(/mix has no number "y"/)
     expect(broken((json: any) => (json.cues[0].rules[0].quantize = 'soon'))).toThrow(/unknown timing/)
@@ -55,6 +57,18 @@ describe('the project file', () => {
     await expect(unpackProject(new Blob([bytes]))).rejects.toThrow(/x é.ogg.*checksum/)
     await expect(unpackProject(new Blob(['no zip at all, but long enough']))).rejects.toThrow(/not a zip/)
     await expect(unpackProject(await writeZip(new Map([['a', new Blob(['a'])]])))).rejects.toThrow(/project\.json/)
+  })
+  it('keeps what a tone was cut from apart from the music', async () => {
+    const cut = { start: 0.1, seconds: 0.02, fit: false }
+    const tone = { ...cutTone(new Float32Array(8000).map((_, i) => Math.sin(i / 5)), 8000, cut, 'voice'), cut: { ...cut, source: 'voice' } }
+    const pattern = changeInstrument(createPattern(PRESETS.find(({ id }) => id === 'pluck')), { wave: 'own', tone })
+    const own: Project = { ...project, assets: [{ ...project.assets[0]!, pattern }, ...project.assets.slice(1)], sources: [{ id: 'voice', file: 'voice.wav' }] }
+    const file = await packProject(own, audio, new Map([['voice', new Blob(['la'])]]))
+    const back = await unpackProject(file)
+    expect(back.project).toEqual(own)
+    expect([...back.audio.keys()]).toEqual(project.assets.map(({ id }) => id))
+    expect(await (await unpackSources(file, back.project)).get('voice')!.text()).toBe('la')
+    expect(() => serializeProject({ ...own, sources: [] })).toThrow(/was cut from/)
   })
   it('has the credits as a text file, which counts when it was edited', async () => {
     const credits = 'Music by Someone ♪\nCC BY 4.0'

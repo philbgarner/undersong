@@ -82,7 +82,6 @@ it('sections: the first active state that names one decides, and its stems are h
 })
 
 it('checks the effects', () => {
-  const stems = cue.stems.map((stem) => ({ ...stem, echo: 1.5, reverb: -1, lowCut: 5, highCut: 30_000 }))
-  const bad = { ...cue, stems, echo: { beats: 0, repeat: 1 }, reverb: { seconds: NaN } }
-  expect(validateCue(bad)).toHaveLength(3 + 4 * stems.length)
+  const stems = cue.stems.map((stem) => ({ ...stem, echo: { amount: 1.5, beats: 0, repeat: 1 }, reverb: { amount: -1, seconds: NaN, size: 9, tone: 0 }, lowCut: 5, highCut: 30_000 }))
+  expect(validateCue({ ...cue, stems })).toHaveLength(9 * stems.length)
 })

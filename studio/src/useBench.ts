@@ -1,20 +1,20 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { createLog } from 'atomic-tui'
 import {
-  beatSeconds, createEngine, fitLength, packProject, PROJECT_EXTENSION, serializeProject, SETTINGS_EXTENSION, uniqueFileName, uniqueId,
-  unpackProject, type BeatRange, type Changes, type Grid, type Stereo,
+  beatSeconds, createEngine, DEFAULT_ECHO, DEFAULT_REVERB, fitLength, packProject, PROJECT_EXTENSION, serializeProject, SETTINGS_EXTENSION, uniqueFileName, uniqueId,
+  unpackProject, unpackSources, type BeatRange, type Changes, type Grid, type Stereo,
 } from '../../src/index.ts'
 import {
-  createComposition, createPattern, renderNote, renderPatternNote, type Composition, type Instrument, type Note, type Pattern, type Preset,
+  createArrangement, createPattern, renderNote, renderPatternNote, type Arrangement, type Instrument, type Note, type Pattern, type Preset,
 } from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
 import {
-  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, stemLabel, withCopy, withDurations, withoutStem, type Area, type Bench,
+  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, shareEffects, stemLabel, usedSources, withCopy, withDurations, withoutStem, type Area, type Bench,
   type BenchStem,
 } from './bench.ts'
 import { demoLoops } from './demoLoops.ts'
-import type { Source } from './ToneDialog.tsx'
-import { createLoops } from './loops.ts'
+import type { Source, SourceChoice } from './ToneDialog.tsx'
+import { createLoops, type FileFormat } from './loops.ts'
 import { LOG_WARNING } from './palettes.ts'
 
 /** More than this between a file and whole bars is worth a warning. In seconds. */
@@ -25,6 +25,8 @@ const engine = createEngine({ volume: START_VOLUME })
 const log = createLog()
 /** The audio files as they came, by the id of their stem, to be saved again. */
 const sources = new Map<string, Blob>()
+/** What tones were cut from, by id, to cut them again. */
+const toneSources = new Map<string, { file: string; blob: Blob }>()
 const WARNING = { color: LOG_WARNING }
 
 /** The volume of everything, also for notes that are tried out. */
@@ -47,6 +49,41 @@ const TRY_SECONDS = 0.25
 function tryNotes(instrument: Instrument, pitches: readonly number[], seconds: number) {
   const held = Math.max(seconds, instrument.attack + TRY_SECONDS)
   trySounds(pitches.map((pitch) => renderNote(instrument, pitch, held, engine.context.sampleRate)))
+}
+
+/** A note that is held for longer than this dies away. */
+const HOLD_SECONDS = 6
+/** The sounds of held notes, so that a key that is pressed again answers at once. */
+const heldSounds = new WeakMap<Instrument, Map<number, AudioBuffer>>()
+
+/** Plays a note until the function it returns is called, along with any others. */
+function holdNote(instrument: Instrument, pitch: number): () => void {
+  const context = engine.context as AudioContext
+  void context.resume()
+  const known = heldSounds.get(instrument) ?? new Map<number, AudioBuffer>()
+  heldSounds.set(instrument, known)
+  let buffer = known.get(pitch)
+  if (!buffer) {
+    // Without a held volume it is over by itself.
+    const held = instrument.sustain > 0 ? HOLD_SECONDS : instrument.attack + instrument.decay
+    const sound = renderNote(instrument, pitch, held, context.sampleRate)
+    buffer = context.createBuffer(2, sound[0].length, context.sampleRate)
+    for (const channel of [0, 1] as const) buffer.getChannelData(channel).set(sound[channel])
+    known.set(pitch, buffer)
+  }
+  const source = context.createBufferSource()
+  source.buffer = buffer
+  const gain = context.createGain()
+  gain.gain.value = loudness * LOOP_VOLUME
+  source.connect(gain).connect(context.destination)
+  source.onended = () => gain.disconnect()
+  source.start()
+  return () => {
+    const now = context.currentTime
+    // At a quarter of its time, a fade of this kind is as far as that of the synth halfway.
+    gain.gain.setTargetAtTime(0, now, Math.max(0.005, instrument.release / 4))
+    source.stop(now + Math.max(0.05, instrument.release * 2))
+  }
 }
 
 /** Plays one note of a loop with its effect, as it is there. */
@@ -83,12 +120,20 @@ function trySounds(sounds: readonly Stereo[], volume = 1) {
 }
 
 /** One channel of a sound, with the others mixed in, to cut a tone from. */
-function sourceOf(name: string, buffer: AudioBuffer): Source {
+function sourceOf(id: string, name: string, buffer: AudioBuffer): Source {
   const samples = new Float32Array(buffer.length)
   for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
     buffer.getChannelData(channel).forEach((value, i) => (samples[i] = (samples[i] ?? 0) + value / buffer.numberOfChannels))
   }
-  return { name, samples, sampleRate: buffer.sampleRate }
+  return { id, name, samples, sampleRate: buffer.sampleRate }
+}
+
+/** Keeps a sound that a tone is cut from. Returns its id, which is the same for the same sound. */
+function keepSource(file: string, blob: Blob): string {
+  for (const [id, known] of toneSources) if (known.blob === blob || (known.file === file && known.blob.size === blob.size)) return id
+  const id = uniqueId(file.replace(/\.\w+$/, ''), toneSources.keys())
+  toneSources.set(id, { file, blob })
+  return id
 }
 
 function describe({ stems, section }: Changes, { stems: all }: Bench): string {
@@ -124,15 +169,15 @@ export function useBench() {
   const [saved, setSaved] = useState(bench)
   /** What is to replace this project, once the user agrees to lose what is there. */
   const [waiting, setWaiting] = useState<File | 'new' | null>(null)
-  /** The loop or composition that is on the screen. */
+  /** The loop or arrangement that is on the screen. */
   const [editing, setEditing] = useState<string | null>(null)
   const [withOthers, setWithOthers] = useState(true)
   const [caret, setCaret] = useState(0)
   const [range, setRange] = useState<BeatRange | null>(null)
   const edited = bench.stems.find((stem) => stem.id === editing && isMade(stem))
   const editedId = edited?.id
-  // A composition has the others in it.
-  const hearOthers = withOthers && !edited?.composition
+  // An arrangement has the others in it.
+  const hearOthers = withOthers && !edited?.arrangement
   const unsaved = bench !== saved && (bench.stems.length > 0 || bench.credits.trim() !== '')
 
   useEffect(
@@ -152,7 +197,7 @@ export function useBench() {
     engine.setRange(null)
   }
 
-  /** Shows a loop or composition, or the bench with null. A place in one means nothing in another. */
+  /** Shows a loop or arrangement, or the bench with null. A place in one means nothing in another. */
   function show(id: string | null) {
     forgetPlace()
     setEditing(id)
@@ -164,16 +209,16 @@ export function useBench() {
   }
 
   /** Adds stems that are made here. Returns the ids. */
-  function addLoops(all: readonly ({ name: string } & ({ pattern: Pattern } | { composition: Composition }))[], grid: Partial<Bench> = {}): string[] {
+  function addLoops(all: readonly ({ name: string } & ({ pattern: Pattern } | { arrangement: Arrangement }))[], grid: Partial<Bench> = {}): string[] {
     const taken = bench.stems.map((stem) => stem.id)
     const added = all.map(({ name, ...made }, i): BenchStem => {
       const id = uniqueId(name, taken)
       taken.push(id)
-      return { id, name, duration: 0, volume: 'pattern' in made ? LOOP_VOLUME : 1, plays: defaultPlays(bench.stems.length + i), echo: 0, reverb: 0, ...made }
+      return { id, name, duration: 0, volume: 'pattern' in made ? LOOP_VOLUME : 1, plays: defaultPlays(bench.stems.length + i), echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB, ...made }
     })
     setBench((old) => {
       const stems = [...old.stems, ...added]
-      const bars = Math.max(old.stems.length === 0 ? 1 : old.bars, ...all.map((one) => ('pattern' in one ? one.pattern : one.composition).bars))
+      const bars = Math.max(old.stems.length === 0 ? 1 : old.bars, ...all.map((one) => ('pattern' in one ? one.pattern : one.arrangement).bars))
       return withDurations({ ...old, ...grid, bars, areas: areasFor(stems, old.areas), stems })
     })
     return added.map(({ id }) => id)
@@ -210,7 +255,7 @@ export function useBench() {
     setBench((old) => {
       const stems = [
         ...old.stems,
-        ...good.map(({ id, name, duration }, i) => ({ id, name, file: name, duration, volume: 1, plays: defaultPlays(old.stems.length + i), echo: 0, reverb: 0 })),
+        ...good.map(({ id, name, duration }, i) => ({ id, name, file: name, duration, volume: 1, plays: defaultPlays(old.stems.length + i), echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB })),
       ]
       return {
         ...old,
@@ -256,12 +301,14 @@ export function useBench() {
       loops.forget(id)
     }
     sources.clear()
+    toneSources.clear()
   }
 
   async function open(file: File) {
     setLoading(true)
     try {
       const { project, audio } = await unpackProject(file)
+      const cutFrom = await unpackSources(file, project)
       // Everything is tried before anything is replaced, so a bad file costs nothing.
       const buffers = await Promise.all(
         [...audio].map(async ([id, blob]) => [id, await engine.context.decodeAudioData(await blob.arrayBuffer())] as const),
@@ -269,6 +316,7 @@ export function useBench() {
       const next = projectBench(project, new Map(buffers.map(([id, { duration }]) => [id, duration])))
       clear()
       for (const [id, blob] of audio) sources.set(id, blob)
+      for (const { id, file } of project.sources ?? []) toneSources.set(id, { file, blob: cutFrom.get(id) as Blob })
       await Promise.all(buffers.map(([id, buffer]) => engine.setAudio(id, buffer)))
       for (const { id, file } of project.assets) loops.opened(next, id, file)
       setBench(next)
@@ -296,15 +344,17 @@ export function useBench() {
 
   const fileName = (extension: string) => uniqueFileName(`${bench.name.trim() || 'music'}${extension}`, [])
 
-  /** Those that the project has a file of. A composition is only mixed when it is asked for as a file. */
+  /** Those that the project has a file of. An arrangement is only mixed when it is asked for as a file. */
   const loopIds = () => bench.stems.filter(({ pattern }) => pattern).map(({ id }) => id)
+
+  const project = () => benchProject(bench, loops.endings, new Map([...toneSources].map(([id, { file }]) => [id, file])))
 
   async function save() {
     setLoading(true)
     try {
       await loops.writeFiles(loopIds())
       const name = fileName(PROJECT_EXTENSION)
-      download(name, await packProject(benchProject(bench, loops.endings), sources))
+      download(name, await packProject(project(), sources, new Map(usedSources(bench).map((id) => [id, toneSources.get(id)?.blob as Blob]))))
       setSaved(bench)
       log.add(`saved as ${name}, in your downloads`)
     } catch (error) {
@@ -314,16 +364,14 @@ export function useBench() {
   }
 
   /** One loop as a file of its own. */
-  async function saveLoop(id: string) {
+  async function saveLoop(id: string, format: FileFormat) {
     setLoading(true)
     try {
-      await loops.writeFiles([id])
-      const file = sources.get(id)
-      if (!file) throw new Error('It has no sound yet')
+      const { file, ending } = await loops.fileOf(id, format)
       const stem = bench.stems.find((one) => one.id === id)
-      const name = uniqueFileName(`${stem ? stemLabel(stem) : 'loop'}${loops.endings.get(id) ?? ''}`, [])
+      const name = uniqueFileName(`${stem ? stemLabel(stem) : 'loop'}${ending}`, [])
       download(name, file)
-      log.add(`saved the loop as ${name}, in your downloads`)
+      log.add(`saved the loop as ${name}, in your downloads${format === 'ogg' && ending !== '.ogg' ? '. This browser can\'t write ogg' : ''}`)
     } catch (error) {
       log.add(`The loop can't be saved: ${inWords(error)}`, WARNING)
     }
@@ -336,7 +384,7 @@ export function useBench() {
       // Which also settles what their files are called.
       await loops.writeFiles(loopIds())
       const name = fileName(SETTINGS_EXTENSION)
-      download(name, new Blob([serializeProject(benchProject(bench, loops.endings))], { type: 'application/json' }))
+      download(name, new Blob([serializeProject(project())], { type: 'application/json' }))
       log.add(`exported as ${name}, without the audio. To open it here again, save the project too.`)
     } catch (error) {
       log.add(`It can't be exported: ${inWords(error)}`, WARNING)
@@ -414,15 +462,25 @@ export function useBench() {
     setWithOthers,
     tryNotes,
     tryNote,
-    saveLoop: (id: string) => void saveLoop(id),
+    holdNote,
+    saveLoop: (id: string, format: FileFormat) => void saveLoop(id, format),
+    /** Every stem gets the echo and the room of this one. */
+    shareEffects: (id: string) => setBench((old) => shareEffects(old, id)),
 
-    /** The sound of a file, or of a stem by its id. */
-    async loadSource(from: string | File): Promise<Source> {
-      const stem = typeof from === 'string' ? bench.stems.find(({ id }) => id === from) : undefined
+    /** A sound to cut a tone from, which is kept: a file, a stem, or one that was kept before. */
+    async loadSource(from: SourceChoice): Promise<Source> {
+      const kept = async (file: string, blob: Blob, name = file) => sourceOf(keepSource(file, blob), name, await engine.context.decodeAudioData(await blob.arrayBuffer()))
+      if ('file' in from) return kept(from.file.name, from.file)
+      if ('source' in from) {
+        const source = toneSources.get(from.source)
+        if (!source) throw new Error('its audio is missing')
+        return kept(source.file, source.blob)
+      }
+      const stem = bench.stems.find(({ id }) => id === from.stem)
       if (stem && isMade(stem)) await loops.writeFiles([stem.id])
-      const blob = typeof from === 'string' ? sources.get(from) : from
-      if (!blob) throw new Error('its audio is missing')
-      return sourceOf(stem ? stemLabel(stem) : (from as File).name, await engine.context.decodeAudioData(await blob.arrayBuffer()))
+      const blob = sources.get(from.stem)
+      if (!stem || !blob) throw new Error('its audio is missing')
+      return kept(uniqueFileName(isMade(stem) ? `${stemLabel(stem)}${loops.endings.get(stem.id) ?? ''}` : (stem.file ?? stem.name), []), blob, stemLabel(stem))
     },
 
     changePattern(id: string, pattern: Pattern) {
@@ -434,19 +492,19 @@ export function useBench() {
       }))
     },
 
-    changeComposition(id: string, composition: Composition) {
-      keepPlace(composition.bars)
+    changeArrangement(id: string, arrangement: Arrangement) {
+      keepPlace(arrangement.bars)
       setBench((old) => withDurations({
         ...old,
-        bars: Math.max(old.bars, composition.bars),
-        stems: old.stems.map((stem) => (stem.id === id ? { ...stem, composition } : stem)),
+        bars: Math.max(old.bars, arrangement.bars),
+        stems: old.stems.map((stem) => (stem.id === id ? { ...stem, arrangement } : stem)),
       }))
     },
 
-    /** An empty composition as long as the music, and on the screen at once. */
-    newComposition() {
+    /** An empty arrangement as long as the music, and on the screen at once. */
+    newArrangement() {
       const names = bench.stems.map(({ name }) => name)
-      const [id] = addLoops([{ name: uniqueFileName('Composition', names), composition: createComposition(bench.bars) }])
+      const [id] = addLoops([{ name: uniqueFileName('Arrangement', names), arrangement: createArrangement(bench.bars) }])
       if (id) show(id)
     },
 
@@ -526,7 +584,7 @@ export interface LiveStem {
   /** From 0 to METER_STEPS. */
   level: number
   target: number
-  /** Whether a composition gives it nothing to play in this bar. */
+  /** Whether an arrangement gives it nothing to play in this bar. */
   resting: boolean
   /** Beats until a waiting change begins, or null. */
   wait: number | null

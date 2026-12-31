@@ -3,33 +3,36 @@ import { useMemo, useRef, useState } from 'react'
 import type { ListItem } from 'atomic-tui'
 import { Button, Column, Dropdown, Label, Row, Slider, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
 import {
-  COMPOSITION_BARS_MAX, isHeard, setCompositionBars, setHeard, setTrackVolume, usedStems, type Composition,
+  ARRANGEMENT_BARS_MAX, isHeard, setArrangementBars, setHeard, setTrackVolume, usedStems, type Arrangement,
 } from '../../src/synth/index.ts'
 import { Panel } from './frames.ts'
 import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
+import { usePlayKeys } from './keys.ts'
+import type { FileFormat } from './loops.ts'
 import { NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
+import { SaveButton } from './SaveButton.tsx'
 import { percent } from './sound.ts'
 import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
 import type { Transport } from './useBench.ts'
 import { useHistory } from './useHistory.ts'
 
-const BARS = [1, 2, 4, 8, 12, 16, 24, 32, 48, COMPOSITION_BARS_MAX]
+const BARS = [1, 2, 4, 8, 12, 16, 24, 32, 48, ARRANGEMENT_BARS_MAX]
 /** Bars are shown in groups of this many, as most music is. */
 const GROUP = 4
 const CELL = { min: 2, max: 7 }
 const ROOMY_COLS = 100
 
-interface CompositionEditorProps {
+interface ArrangementEditorProps {
   bench: Bench
   stem: BenchStem
-  composition: Composition
+  arrangement: Arrangement
   playing: boolean
   loading: boolean
-  onChange(composition: Composition): void
+  onChange(arrangement: Arrangement): void
   onRename(name: string): void
   onPlay(): void
   transport: Transport
-  onSave(): void
+  onSave(format: FileFormat): void
   onDone(): void
 }
 
@@ -41,18 +44,19 @@ interface Drag {
   group: string
 }
 
-export function CompositionEditor(props: CompositionEditorProps) {
-  const { bench, stem, composition, playing, loading } = props
-  const { bars } = composition
+export function ArrangementEditor(props: ArrangementEditorProps) {
+  const { bench, stem, arrangement, playing, loading } = props
+  const { bars } = arrangement
   const { cols } = useGrid()
   const compact = cols < ROOMY_COLS
-  const { change, undo, canUndo } = useHistory(composition, props.onChange)
+  const { change, undo, canUndo } = useHistory(arrangement, props.onChange)
   const [page, setPage] = useState(0)
   const drag = useRef<Drag | null>(null)
   const drags = useRef(0)
   useShortcut('Ctrl+Z', undo, { enabled: canUndo })
+  usePlayKeys(props.onPlay)
 
-  const stems = useMemo(() => bench.stems.filter((one) => !one.composition), [bench.stems])
+  const stems = useMemo(() => bench.stems.filter((one) => !one.arrangement), [bench.stems])
   const labelCols = compact ? 13 : 22
   const sliderCols = compact ? 14 : 22
   const room = cols - labelCols - sliderCols - 16
@@ -66,24 +70,24 @@ export function CompositionEditor(props: CompositionEditorProps) {
   const rows = useMemo<GridRow[]>(() => stems.map((one, pitch) => ({ pitch, label: stemLabel(one), isRoot: false })), [stems])
   const blocks = useMemo(
     () => stems.flatMap(({ id }, pitch) =>
-      (composition.tracks.find(({ stem: of }) => of === id)?.bars ?? []).map((step) => ({ step, length: 1, pitch, volume: 1 }))),
-    [stems, composition],
+      (arrangement.tracks.find(({ stem: of }) => of === id)?.bars ?? []).map((step) => ({ step, length: 1, pitch, volume: 1 }))),
+    [stems, arrangement],
   )
-  const trackOf = (one: BenchStem) => ({ stem: one.id, volume: composition.tracks.find(({ stem: of }) => of === one.id)?.volume ?? one.volume })
+  const trackOf = (one: BenchStem) => ({ stem: one.id, volume: arrangement.tracks.find(({ stem: of }) => of === one.id)?.volume ?? one.volume })
 
   const press = ({ step, pitch }: GridSpot) => {
     const one = stems[pitch]
     if (!one) return
-    const now: Drag = { row: pitch, bar: step, heard: !isHeard(composition, one.id, step), group: `drag-${drags.current++}` }
+    const now: Drag = { row: pitch, bar: step, heard: !isHeard(arrangement, one.id, step), group: `drag-${drags.current++}` }
     drag.current = now
-    change(setHeard(composition, trackOf(one), step, step, now.heard), now.group)
+    change(setHeard(arrangement, trackOf(one), step, step, now.heard), now.group)
   }
   const move = ({ step }: GridSpot) => {
     const now = drag.current
     const one = now && stems[now.row]
     if (!one) return
     // All bars on the way, also those a fast mouse has skipped.
-    change(setHeard(composition, trackOf(one), now.bar, step, now.heard), now.group)
+    change(setHeard(arrangement, trackOf(one), now.bar, step, now.heard), now.group)
     drag.current = { ...now, bar: step }
   }
 
@@ -95,18 +99,18 @@ export function CompositionEditor(props: CompositionEditorProps) {
   const every = cell > `${to}`.length ? 1 : GROUP
   const numbers = Array.from({ length: Math.ceil((to - from) / every) }, (_, i) => `${from + i * every + 1}`.padEnd(every * cell)).join('')
   const isEmpty = blocks.length === 0
-  const waiting = stems.filter(({ id, plays }) => plays !== 'always' && plays !== 'never' && usedStems(composition).includes(id))
+  const waiting = stems.filter(({ id, plays }) => plays !== 'always' && plays !== 'never' && usedStems(arrangement).includes(id))
 
   return (
     <>
-      <Panel title="Composition">
+      <Panel title="Arrangement">
         <Row gap={compact ? 1 : 2}>
-          <Button shortcut="p" onClick={props.onPlay}>{playing ? ' ■ Stop (P) ' : ' ► Play (P) '}</Button>
+          <Button onClick={props.onPlay}>{playing ? ' ■ Stop (Space) ' : ' ► Play (Space) '}</Button>
           <TextField width={compact ? 14 : 24} maxLength={60} placeholder={stemSource(stem)} value={stem.name} onChange={props.onRename} />
           <Label>Bars</Label>
-          <Dropdown width={7} items={barItems} value={`${bars}`} onChange={(id) => change(setCompositionBars(composition, Number(id)))} />
+          <Dropdown width={7} items={barItems} value={`${bars}`} onChange={(id) => change(setArrangementBars(arrangement, Number(id)))} />
           <Spacer />
-          {!compact && <Button disabled={loading || isEmpty} onClick={props.onSave}> Save as ogg </Button>}
+          {!compact && <SaveButton disabled={loading || isEmpty} onSave={props.onSave} />}
           <Button onClick={props.onDone}> Done </Button>
         </Row>
       </Panel>
@@ -126,13 +130,13 @@ export function CompositionEditor(props: CompositionEditorProps) {
           <Column>
             {stems.map((one) => {
               const track = trackOf(one)
-              const isFull = Array.from({ length: bars }, (_, bar) => bar).every((bar) => isHeard(composition, one.id, bar))
+              const isFull = Array.from({ length: bars }, (_, bar) => bar).every((bar) => isHeard(arrangement, one.id, bar))
               return (
                 <Row key={one.id} gap={1}>
-                  <Button width={6} onClick={() => change(setHeard(composition, track, 0, bars - 1, !isFull))}>{isFull ? 'none' : 'all'}</Button>
+                  <Button width={6} onClick={() => change(setHeard(arrangement, track, 0, bars - 1, !isFull))}>{isFull ? 'none' : 'all'}</Button>
                   <Slider
                     width={sliderCols} min={0} max={1} step={0.05} value={track.volume} format={percent}
-                    onChange={(volume) => change(setTrackVolume(composition, one.id, volume), `volume-${one.id}`)}
+                    onChange={(volume) => change(setTrackVolume(arrangement, one.id, volume), `volume-${one.id}`)}
                   />
                 </Row>
               )
@@ -146,8 +150,8 @@ export function CompositionEditor(props: CompositionEditorProps) {
           <Label>{`bars ${from + 1}-${to} of ${bars}`}</Label>
           <Button disabled={shownPage >= pages - 1} onClick={() => setPage(shownPage + 1)}> ► </Button>
           <Button disabled={!canUndo} onClick={undo}> Undo </Button>
-          <Button disabled={isEmpty} onClick={() => change({ ...composition, tracks: composition.tracks.map((track) => ({ ...track, bars: [] })) })}> Clear </Button>
-          {compact && <Button disabled={loading || isEmpty} onClick={props.onSave}> Save </Button>}
+          <Button disabled={isEmpty} onClick={() => change({ ...arrangement, tracks: arrangement.tracks.map((track) => ({ ...track, bars: [] })) })}> Clear </Button>
+          {compact && <SaveButton disabled={loading || isEmpty} onSave={props.onSave} />}
         </Row>
         <Label>Click or drag over the bars where a stem is to play.</Label>
         <Label>{compact ? 'Changes to a stem are heard here too.' : 'It plays the stems themselves, so what you change in one of them, its notes or effects, is heard here too.'}</Label>

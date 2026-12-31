@@ -31,12 +31,12 @@ export function updateStem(cue: Cue, id: string, change: Partial<Omit<Stem, 'id'
   return { ...cue, stems: patch(cue.stems, id, change) }
 }
 
-/** Also takes it out of every state and composition. */
+/** Also takes it out of every state and arrangement. */
 export function removeStem(cue: Cue, id: string): Cue {
   return {
     ...cue,
-    stems: cue.stems.filter((stem) => stem.id !== id).map((stem) => (stem.composition
-      ? { ...stem, composition: { ...stem.composition, tracks: stem.composition.tracks.filter((track) => track.stem !== id) } } : stem)),
+    stems: cue.stems.filter((stem) => stem.id !== id).map((stem) => (stem.arrangement
+      ? { ...stem, arrangement: { ...stem.arrangement, tracks: stem.arrangement.tracks.filter((track) => track.stem !== id) } } : stem)),
     states: cue.states.map((state) => (Object.hasOwn(state.mix, id) ? { ...state, mix: without(state.mix, id) } : state)),
   }
 }
@@ -85,10 +85,10 @@ export function removeState(cue: Cue, id: string): Cue {
     ...rest,
     ...(initial !== undefined && initial !== id ? { initial } : {}),
     stems: cue.stems.map((stem) => {
-      const { composition } = stem
-      if (!composition?.tracks.some(({ states }) => states?.includes(id))) return stem
-      const tracks = composition.tracks.map((track) => (track.states ? { ...track, states: track.states.filter((state) => state !== id) } : track))
-      return { ...stem, composition: { ...composition, tracks } }
+      const { arrangement } = stem
+      if (!arrangement?.tracks.some(({ states }) => states?.includes(id))) return stem
+      const tracks = arrangement.tracks.map((track) => (track.states ? { ...track, states: track.states.filter((state) => state !== id) } : track))
+      return { ...stem, arrangement: { ...arrangement, tracks } }
     }),
     states: cue.states.filter((state) => state.id !== id),
     rules: cue.rules.filter((rule) => rule.state !== id),
@@ -109,8 +109,8 @@ export function removeRule(cue: Cue, id: string): Cue {
 }
 
 /**
- * The cue with only these stems and compositions, for a place that wants just a part of the music. They still follow the events.
- * One that nothing would start plays from the beginning. What a chosen composition plays is heard in it, but not by itself. With
+ * The cue with only these stems and arrangements, for a place that wants just a part of the music. They still follow the events.
+ * One that nothing would start plays from the beginning. What a chosen arrangement plays is heard in it, but not by itself. With
  * none that the cue has, it stays as it is.
  */
 export function chooseStems(cue: Cue, chosen: Iterable<string>): Cue {
@@ -121,7 +121,7 @@ export function chooseStems(cue: Cue, chosen: Iterable<string>): Cue {
   const isStarted = ({ id, section }: Stem) =>
     reached.some((state) => (section === undefined || state.section === section) && (state.mix[id] ?? (section === undefined ? 0 : 1)) > 0)
   const started = new Set(picked.filter(isStarted).map(({ id }) => id))
-  const inside = new Set(picked.flatMap(({ composition }) => composition?.tracks.map(({ stem }) => stem) ?? []))
+  const inside = new Set(picked.flatMap(({ arrangement }) => arrangement?.tracks.map(({ stem }) => stem) ?? []))
   const stems = cue.stems.filter(({ id }) => wanted.has(id) || inside.has(id)).map((stem): Stem => {
     const { section, ...rest } = stem
     return section === undefined || started.has(stem.id) ? stem : rest

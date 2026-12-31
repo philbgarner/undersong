@@ -10,6 +10,8 @@ export interface Setting {
   key: NumberKey
   label: string
   byRatio: boolean
+  /** Of the arrow keys. With `byRatio` a part of the whole way. */
+  step: number
   format(value: number): string
 }
 
@@ -18,29 +20,43 @@ export const time = (value: number) => (value < 1 ? `${Math.round(value * 1000)}
 export const hertz = (value: number) => (value < 1000 ? `${Math.round(value)} Hz` : `${(value / 1000).toFixed(1)} kHz`)
 const semitones = (value: number) => `${Math.round(value * 100) / 100} st`
 
-const setting = (key: NumberKey, label: string, format: Setting['format'], byRatio = false): Setting => ({ key, label, format, byRatio })
+const setting = (key: NumberKey, label: string, format: Setting['format'], step = 0.01): Setting => ({ key, label, format, step, byRatio: false })
+const byRatio = (key: NumberKey, label: string, format: Setting['format']): Setting => ({ key, label, format, step: 0.005, byRatio: true })
 
 export const SETTINGS: readonly Setting[] = [
   setting('volume', 'Volume', percent),
-  setting('second', 'Second wave', percent),
-  setting('interval', 'It is higher by', semitones),
-  setting('detune', 'Out of tune', (value) => `${Math.round(value)} cents`),
-  setting('noise', 'Hiss', percent),
+  setting('second', 'Sub', percent),
+  setting('interval', 'Sub Tune', semitones, 1),
+  setting('detune', 'Detune', (value) => `${Math.round(value)} cents`, 1),
+  setting('noise', 'Noise', percent),
   setting('metal', 'Metal', percent),
-  setting('attack', 'Fade in', time, true),
-  setting('decay', 'Fall', time, true),
-  setting('sustain', 'Held volume', percent),
-  setting('release', 'Fade out', time, true),
-  setting('cutoff', 'High cut (low-pass)', hertz, true),
-  setting('lowCut', 'Low cut (high-pass)', hertz, true),
-  setting('resonance', 'Ringing', percent),
-  setting('sweep', 'High cut falls by', (value) => `${value.toFixed(1)} oct`),
-  setting('sweepTime', 'In', time, true),
-  setting('drop', 'Pitch falls by', semitones),
-  setting('dropTime', 'In', time, true),
-  setting('wobble', 'Wobble', semitones),
-  setting('wobbleRate', 'Wobble speed', (value) => `${value.toFixed(1)} Hz`, true),
+  byRatio('attack', 'Attack', time),
+  byRatio('decay', 'Decay', time),
+  setting('sustain', 'Sustain', percent),
+  byRatio('release', 'Release', time),
+  byRatio('cutoff', 'LP Filter', hertz),
+  byRatio('lowCut', 'HP Filter', hertz),
+  setting('resonance', 'Filter Res', percent),
+  setting('sweep', 'Filter Env Amt', (value) => `${value.toFixed(1)} oct`, 0.1),
+  byRatio('sweepTime', 'Filter Env Decay', time),
+  setting('drop', 'Pitch Env Amt', semitones, 1),
+  byRatio('dropTime', 'Pitch Env Decay', time),
+  setting('wobble', 'Vibrato', semitones),
+  byRatio('wobbleRate', 'Vibrato Speed', (value) => `${value.toFixed(1)} Hz`),
 ]
+
+/** What each unit is of the value itself. */
+const UNITS: Readonly<Record<string, number>> = { '%': 0.01, ms: 0.001, s: 1, hz: 1, khz: 1000, st: 1, cents: 1, oct: 1, x: 1 }
+const TYPED = /^([+-]?(?:\d+[.,]?\d*|[.,]\d+))\s*([a-z%]*)$/i
+
+/** The value somebody has typed, or null. Without a unit it is in that of `shown`, the text that was there. */
+export function readValue(typed: string, shown: string): number | null {
+  const [, digits, named] = TYPED.exec(typed.trim()) ?? []
+  if (digits === undefined) return null
+  const unit = named || TYPED.exec(shown.trim())?.[2] || 's'
+  const size = UNITS[unit.toLowerCase()]
+  return size === undefined ? null : Number(digits.replace(',', '.')) * size
+}
 
 const clamp = (value: number, key: NumberKey) => Math.min(INSTRUMENT_RANGES[key].max, Math.max(INSTRUMENT_RANGES[key].min, value))
 

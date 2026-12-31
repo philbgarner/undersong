@@ -36,7 +36,8 @@ export function copyNotes(pattern: Pattern, from: number, to: number): Clip {
   return { steps: to - from, stepsPerBeat, root, scale, isDrums: drums !== undefined, notes, ...(chords && placed.length > 0 ? { chords: { ...chords, placed } } : {}) }
 }
 
-function plain(note: Note): Note {
+/** Without its chord, a note is one like any other. */
+export function plain(note: Note): Note {
   const copy = { ...note }
   delete copy.chord
   return copy
@@ -53,7 +54,7 @@ function scaleIndex({ root, scale }: Pick<Pattern, 'root' | 'scale'>, pitch: num
 export const stepsBetween = (key: Pick<Pattern, 'root' | 'scale'>, from: number, to: number, exact = false): number =>
   exact ? to - from : scaleIndex(key, to) - scaleIndex(key, from)
 
-function movedPitch(key: Pick<Pattern, 'root' | 'scale'>, pitch: number, up: number, exact: boolean): number {
+export function movedPitch(key: Pick<Pattern, 'root' | 'scale'>, pitch: number, up: number, exact: boolean): number {
   if (exact) return pitch + up
   const steps = SCALES[key.scale]
   // By whole octaves everything keeps its shape, also what is outside the scale.

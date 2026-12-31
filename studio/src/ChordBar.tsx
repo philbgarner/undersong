@@ -4,7 +4,7 @@ import type { ListItem } from 'atomic-tui'
 import { Button, Dropdown, Label, Row, useTheme } from 'atomic-tui/react'
 import type { Grid } from '../../src/index.ts'
 import {
-  chordAt, chordName, chordPitches, fillChords, patternSteps, PRESETS, progressionsFor, setChord, startChords, writeChords, type Chord,
+  chordAt, chordCount, chordName, chordPitches, fillChords, patternSteps, PRESETS, progressionsFor, setChord, startChords, writeChords, type Chord,
   type ChordKind, type ChordStyle, type Pattern,
 } from '../../src/synth/index.ts'
 import { GRID_LABEL } from './NoteGrid.ts'
@@ -22,7 +22,6 @@ const STYLE_ITEMS: ListItem[] = [
   { id: 'up', label: 'one by one' },
   { id: 'up-down', label: 'up and down' },
 ]
-const DEGREES = [0, 1, 2, 3, 4, 5, 6]
 const OCTAVE = 12
 const CENTER = { min: 24, max: 96 }
 
@@ -109,7 +108,7 @@ export function ChordBar({ pattern, grid, from, to, cell, playing, compact, onCh
       </Row>
       <Row gap={compact ? 0 : 1}>
         {!compact && <Label width={GRID_LABEL - 1}>Put here</Label>}
-        {DEGREES.map((degree) => (
+        {Array.from({ length: chordCount(pattern.scale) }, (_, degree) => (
           <Button key={degree} shortcut={`${degree + 1}`} onClick={() => put({ degree, kind })}>
             {compact ? chordName(pattern, { degree, kind }) : `${degree + 1}: ${chordName(pattern, { degree, kind })}`}
           </Button>

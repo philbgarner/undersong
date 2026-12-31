@@ -2,23 +2,29 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import type { CellPainter, ListItem } from 'atomic-tui'
 import { Button, Checkbox, Draw, Dropdown, Label, Row, Slider, Text, useGrid, useTheme } from 'atomic-tui/react'
-import { cutTone, loudestAt, TONE_SECONDS, toneWave, type Tone } from '../../src/synth/index.ts'
+import { cutTone, loudestAt, TONE_SECONDS, toneWave, type Cut, type Tone } from '../../src/synth/index.ts'
 import { Dialog } from './frames.ts'
 import { pickFiles } from './browserFiles.ts'
+import { sliderCols, VALUE_COLS, ValueSlider } from './ValueSlider.tsx'
 
 /** One channel of a sound, to cut from. */
 export interface Source {
+  /** Under which it is kept. */
+  id: string
   name: string
   samples: Float32Array
   sampleRate: number
 }
 
+/** What to cut from: a new file, a stem, or a sound that was kept, by their ids. */
+export type SourceChoice = { file: File } | { stem: string } | { source: string }
+
 const BUTTONS = [{ id: 'use', label: 'Use it' }, { id: 'cancel', label: 'Cancel' }]
 const WAIT = [{ id: 'cancel', label: 'Cancel' }]
 const milliseconds = (value: number) => `${(value * 1000).toFixed(1)} ms`
 const seconds = (value: number) => `${value.toFixed(3)} s`
-const byRatio = Math.log(TONE_SECONDS.max / TONE_SECONDS.min)
 const START_LENGTH = 0.02
+const LOADING = 'Loading...'
 
 /** The highest and lowest value in each of `count` parts. */
 function outline(samples: Float32Array, count: number): [low: number, high: number][] {
@@ -71,87 +77,110 @@ function Picture({ samples, mark, height, onPick }: { samples: Float32Array; mar
 interface ToneDialogProps {
   /** Sounds that are there already, by id. */
   sounds: readonly { id: string; name: string }[]
-  onLoad(from: string | File): Promise<Source>
+  onLoad(from: SourceChoice): Promise<Source>
+  /** The tone it has now, to go on from how that was cut. */
+  tone: Tone | undefined
+  /** Every change, to be heard at once. */
+  onChange(tone: Tone): void
   /** Plays a note with it. */
-  onTry(tone: Tone): void
-  onUse(tone: Tone): void
-  onClose(): void
+  onHear(tone: Tone): void
+  onUse(): void
+  /** What was changed is to be taken back. */
+  onCancel(): void
+}
+
+/** What is cut, and where. */
+interface Cutting extends Cut {
+  source: Source
 }
 
 /** Mounted only while it is open. */
-export function ToneDialog({ sounds, onLoad, onTry, onUse, onClose }: ToneDialogProps) {
+export function ToneDialog({ sounds, onLoad, tone: before, onChange, onHear, onUse, onCancel }: ToneDialogProps) {
   const { cols } = useGrid()
-  const [source, setSource] = useState<Source | null>(null)
+  const [cutting, setCutting] = useState<Cutting | null>(null)
+  /** Whether something was changed. Opening it alone changes nothing. */
+  const [touched, setTouched] = useState(false)
   const [from, setFrom] = useState('')
-  const [note, setNote] = useState('')
-  const [start, setStart] = useState(0)
-  const [length, setLength] = useState(START_LENGTH)
-  const [fit, setFit] = useState(true)
+  const [note, setNote] = useState(before?.cut ? LOADING : '')
   const items = useMemo<ListItem[]>(() => sounds.map(({ id, name }) => ({ id, label: name })), [sounds])
 
-  const load = async (what: string | File) => {
-    setNote('Loading...')
-    try {
-      const loaded = await onLoad(what)
-      setSource(loaded)
-      setStart(loudestAt(loaded.samples, loaded.sampleRate))
-      setFrom(typeof what === 'string' ? what : '')
-      setNote('')
-    } catch (error) {
-      setNote(`It can't be used: ${error instanceof Error ? error.message : String(error)}`)
-    }
+  const load = (what: SourceChoice, cut?: Cut) =>
+    onLoad(what).then(
+      (source) => {
+        setCutting((old) => ({ source, start: loudestAt(source.samples, source.sampleRate), seconds: old?.seconds ?? START_LENGTH, fit: old?.fit ?? true, ...cut }))
+        setTouched(cut === undefined)
+        setFrom('stem' in what ? what.stem : '')
+        setNote('')
+      },
+      (error: unknown) => setNote(`It can't be used: ${error instanceof Error ? error.message : String(error)}`),
+    )
+  const reopen = useEffectEvent(() => {
+    if (!before?.cut) return
+    const { source, ...cut } = before.cut
+    void load({ source }, cut)
+  })
+  useEffect(() => reopen(), [])
+  const open = (what: SourceChoice) => {
+    setNote(LOADING)
+    void load(what)
   }
-  const tone = useMemo(
-    () => source && cutTone(source.samples, source.sampleRate, { start, seconds: length, fit }, source.name),
-    [source, start, length, fit],
-  )
+
+  const change = (part: Partial<Cut>) => {
+    setCutting((old) => old && { ...old, ...part })
+    setTouched(true)
+  }
+  const tone = useMemo((): Tone | null => {
+    if (!cutting) return null
+    const { source, ...cut } = cutting
+    return { ...cutTone(source.samples, source.sampleRate, cut, source.name), cut: { ...cut, source: source.id } }
+  }, [cutting])
   const wave = useMemo(() => tone && toneWave(tone), [tone])
-  const hear = useEffectEvent((one: Tone) => onTry(one))
+  const pass = useEffectEvent((one: Tone) => onChange(one))
   // Every new tone is heard, once the slider rests for a moment.
   useEffect(() => {
-    if (!tone) return
-    const timer = setTimeout(() => hear(tone), 120)
+    if (!tone || !touched) return
+    const timer = setTimeout(() => pass(tone), 120)
     return () => clearTimeout(timer)
-  }, [tone])
+  }, [tone, touched])
 
+  const source = cutting?.source
+  const start = cutting?.start ?? 0
   const duration = source ? source.samples.length / source.sampleRate : 0
   const width = Math.min(70, cols - 2)
   return (
     <Dialog
-      open title="A tone from your own sound" dim={false} width={width} maxWidth={70} gap={0} buttons={tone ? BUTTONS : WAIT} onClose={onClose}
-      onSelect={(id) => (id === 'use' && tone ? onUse(tone) : onClose())}
+      open title="A tone from your own sound" dim={false} width={width} maxWidth={70} gap={0} buttons={tone ? BUTTONS : WAIT} onClose={onCancel}
+      onSelect={(id) => {
+        if (id !== 'use' || !tone) return onCancel()
+        // The last change may still be waiting to be heard.
+        if (touched) onChange(tone)
+        onUse()
+      }}
     >
       <Text>A very short piece of a sound, repeated, is a tone that can play every note.</Text>
       <Row gap={1}>
-        <Button onClick={() => pickFiles('audio/*', false, ([file]) => file && void load(file))}>Open a file...</Button>
+        <Button onClick={() => pickFiles('audio/*', false, ([file]) => file && open({ file }))}>Open a file...</Button>
         {items.length > 0 && <Label>or</Label>}
-        {items.length > 0 && <Dropdown width={26} items={items} value={from} placeholder="one of your stems" onChange={(id) => void load(id)} />}
+        {items.length > 0 && <Dropdown width={26} items={items} value={from} placeholder="one of your stems" onChange={(id) => open({ stem: id })} />}
       </Row>
       {note !== '' && <Text>{note}</Text>}
-      {source && wave && tone && (
+      {cutting && source && wave && tone && (
         <>
           <Label>{`${source.name}: cut at ${seconds(start)}`}</Label>
-          <Picture samples={source.samples} mark={duration > 0 ? start / duration : 0} height={3} onPick={(at) => setStart(at * duration)} />
+          <Picture samples={source.samples} mark={duration > 0 ? start / duration : 0} height={3} onPick={(at) => change({ start: at * duration })} />
           <Label>{tone.cycles > 1 ? `The piece, ${tone.cycles} waves long` : 'The piece'}</Label>
           <Picture samples={wave} height={4} />
-          <Row gap={1}>
-            <Label width={9}>Exactly</Label>
-            <Slider
-              width={width - 14} min={Math.max(0, start - 0.05)} max={Math.min(duration, start + 0.05)} step={0.0005} value={start} format={seconds}
-              onChange={setStart}
-            />
-          </Row>
-          <Row gap={1}>
-            <Label width={9}>Length</Label>
-            <Slider
-              width={width - 14} min={0} max={1} step={0.01} value={Math.log(length / TONE_SECONDS.min) / byRatio}
-              format={(at) => milliseconds(TONE_SECONDS.min * Math.exp(at * byRatio))}
-              onChange={(at) => setLength(TONE_SECONDS.min * Math.exp(at * byRatio))}
-            />
-          </Row>
+          <ValueSlider
+            label="Exactly" labelWidth={9} width={sliderCols(width - 13 - VALUE_COLS)} min={Math.max(0, start - 0.05)} max={Math.min(duration, start + 0.05)}
+            typed={{ min: 0, max: duration }} step={0.0005} value={start} format={seconds} onChange={(next) => change({ start: next })}
+          />
+          <ValueSlider
+            label="Length" labelWidth={9} width={sliderCols(width - 13 - VALUE_COLS)} {...TONE_SECONDS} step={0.005} byRatio value={cutting.seconds} format={milliseconds}
+            start={START_LENGTH} onChange={(next) => change({ seconds: next })}
+          />
           <Row gap={2}>
-            <Checkbox value={fit} onChange={setFit}>fit its pitch, if it has one</Checkbox>
-            <Button onClick={() => onTry(tone)}>Hear it</Button>
+            <Checkbox value={cutting.fit} onChange={(fit) => change({ fit })}>fit its pitch, if it has one</Checkbox>
+            <Button onClick={() => onHear(tone)}>Hear it</Button>
           </Row>
         </>
       )}

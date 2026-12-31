@@ -9,33 +9,33 @@ export interface Grid {
   beatsPerBar: number
 }
 
-/** One of the stems that a composition plays. */
+/** One of the stems that an arrangement plays. */
 export interface Track {
-  /** The id of the stem. That one is never a composition itself. */
+  /** The id of the stem. That one is never an arrangement itself. */
   stem: string
-  /** In the composition, instead of the stem's own volume. 1 is as recorded. */
+  /** In the arrangement, instead of the stem's own volume. 1 is as recorded. */
   volume: number
   /** The bars it is heard in, from 0 and in order. */
   bars: readonly number[]
-  /** The ids of states: it is heard only while one of them is active. Left out: whenever the composition is. */
+  /** The ids of states: it is heard only while one of them is active. Left out: whenever the arrangement is. */
   states?: readonly string[]
 }
 
 /** Stems put together bar by bar. While it plays, they are heard as a part of it and not by themselves as well. */
-export interface Composition {
-  /** Its length. A shorter stem repeats, in step with the composition's own start. */
+export interface Arrangement {
+  /** Its length. A shorter stem repeats, in step with the arrangement's own start. */
   bars: number
   tracks: readonly Track[]
 }
 
-/** One audio file that plays in time with the others, or a composition of other stems. */
+/** One audio file that plays in time with the others, or an arrangement of other stems. */
 export interface Stem {
   id: string
   name: string
-  /** Which audio it plays. The host gives the audio itself to the engine, under this id. Left out for a composition. */
+  /** Which audio it plays. The host gives the audio itself to the engine, under this id. Left out for an arrangement. */
   assetId?: string
   /** The stems it plays, instead of audio of its own. Its volume, filters and effects work on all of them. */
-  composition?: Composition
+  arrangement?: Arrangement
   /** Its volume whenever it is heard, on top of what the state asks for. 1 is as recorded. */
   volume: number
   /** The section it belongs to. Left out: it plays on through every section. */
@@ -44,24 +44,32 @@ export interface Stem {
   lowCut?: number
   /** Takes away what is above this many hertz: a low-pass. Up to FILTER_HERTZ.max, which is also the default and takes nothing. */
   highCut?: number
-  /** How much of it goes into the cue's echo, from 0 to 1. Default 0. */
-  echo?: number
-  /** How much of it goes into the cue's reverb, from 0 to 1. Default 0. */
-  reverb?: number
+  /** Left out: none. */
+  echo?: Echo
+  /** Left out: none. */
+  reverb?: Reverb
 }
 
-/** Repeats in time with the music, shared by the stems of a cue. */
+/** Repeats in time with the music. */
 export interface Echo {
+  /** How much of the sound goes in, from 0 to 1. */
+  amount: number
   /** From one repeat to the next. */
   beats: number
   /** How loud each repeat is next to the one before, from 0 (only one) to ECHO_REPEAT_MAX. */
   repeat: number
 }
 
-/** The room that the stems of a cue share. */
+/** A room. */
 export interface Reverb {
+  /** How much of the sound goes in, from 0 to 1. */
+  amount: number
   /** How long it takes to die away. */
   seconds: number
+  /** How far apart its walls are, next to an ordinary room, which is 1. */
+  size: number
+  /** From dull to bright: how much of the high end every wall gives back. Up to 1, which is all of it. */
+  tone: number
 }
 
 /** A part of the music that takes the place of another, and starts from its beginning when it does. */
@@ -117,8 +125,4 @@ export interface Cue extends Grid {
   /** The state to start in. Without one, nothing is heard until an event asks for it. */
   initial?: string
   rules: readonly Rule[]
-  /** Only heard on stems that ask for it. Default DEFAULT_ECHO. */
-  echo?: Echo
-  /** Only heard on stems that ask for it. Default DEFAULT_REVERB. */
-  reverb?: Reverb
 }

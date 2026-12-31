@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CellPainter, ListItem, UiNode } from 'atomic-tui'
 import {
   Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
@@ -6,12 +6,15 @@ import {
 import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
 import { PRESETS } from '../../src/synth/index.ts'
 import { Dialog, Panel } from './frames.ts'
-import { CompositionEditor } from './CompositionEditor.tsx'
+import { ArrangementEditor } from './ArrangementEditor.tsx'
 import { EffectsDialog } from './EffectsDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
-import { areaList, areasFor, MODE_FADE, compositionsWith, doubled, hasEffects, isMade, stemLabel, stemSource, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, arrangementsWith, doubled, hasEffects, isMade, stemLabel, stemSource, withEffects, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
+import { usePlayKeys } from './keys.ts'
+import type { FileFormat } from './loops.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
+import { FORMATS } from './SaveButton.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
 import { ThemesDialog } from './ThemesDialog.tsx'
 import { useColours, type Colours } from './themes.ts'
@@ -62,6 +65,10 @@ const TIMINGS: ListItem[] = [
   { id: 'bar', label: 'next bar' },
   { id: 'loop', label: 'next loop' },
 ]
+const watchFull = (changed: () => void) => {
+  document.addEventListener('fullscreenchange', changed)
+  return () => document.removeEventListener('fullscreenchange', changed)
+}
 const percent = (value: number) => `${Math.round(value * 100)}%`
 const seconds = (value: number) => `${value.toFixed(2)} s`
 
@@ -154,7 +161,7 @@ interface StemRowProps {
   onRemove(): void
   onEdit(): void
   onEffects(): void
-  onSave(): void
+  onSave(format: FileFormat): void
 }
 
 /** From here on there is room for a stem and its instrument in one row. */
@@ -166,8 +173,9 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
   const opener = useRef<UiNode>(null)
   const items = useMemo<ListItem[]>(
     () => [
-      ...(isMade(stem) ? [{ id: 'notes', label: stem.pattern ? 'Notes...' : 'Composition...' }, { id: 'save', label: 'Save as ogg', disabled: loading }] : []),
+      ...(isMade(stem) ? [{ id: 'notes', label: stem.pattern ? 'Notes...' : 'Arrangement...' }] : []),
       { id: 'effects', label: 'Effects...', glyph: hasEffects(stem) ? '✓' : ' ' },
+      ...(isMade(stem) ? [{ id: 'line', separator: true }, ...FORMATS.map(({ id, label }) => ({ id, label: `Save as ${label}`, disabled: loading }))] : []),
     ],
     [stem, loading],
   )
@@ -180,7 +188,7 @@ function StemRow({ stem, places, live, playing, roomy, loading, onChange, onCopy
   // A file that still goes by its own name needn't be named twice.
   const plain = !isMade(stem) && source === stem.name
   const instrument = (width: number) => <Label width={width} style={dim}>{plain ? '' : source}</Label>
-  const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, save: onSave }
+  const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, ...Object.fromEntries(FORMATS.map(({ id }) => [id, () => onSave(id)])) }
   const plays = <Dropdown width={13} items={places} value={stem.plays} onChange={(id) => onChange({ plays: id as Plays })} />
   const volume = (
     <Slider width={roomy ? 18 : 24} min={0} max={1} step={0.05} value={stem.volume} format={percent} onChange={(next) => onChange({ volume: next })} />
@@ -259,18 +267,23 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   /** The new loop is to begin with a sound of the user's own. */
   const [withTone, setWithTone] = useState(false)
   const [effects, setEffects] = useState<string | null>(null)
-  /** A stem that is to be removed, though compositions play it. */
+  /** A stem that is to be removed, though arrangements play it. */
   const [removing, setRemoving] = useState<string | null>(null)
   const { loading, edited } = bench
   const empty = stems.length === 0
   // Loops made here fit any tempo, so they say nothing about it.
   const files = useMemo(() => stems.filter((stem) => !isMade(stem)), [stems])
-  const canCompose = stems.some((stem) => !stem.composition)
+  const canArrange = stems.some((stem) => !stem.arrangement)
   const twice = useMemo(() => doubled({ mode, stems }), [mode, stems])
   const guesses = useMemo(
     () => (finding ? guessGrids(files.map(({ duration }) => duration), beatsPerBar).slice(0, GUESSES) : []),
     [finding, files, beatsPerBar],
   )
+
+  const isFull = useSyncExternalStore(watchFull, () => document.fullscreenElement !== null)
+  const toggle = live.playing ? bench.stop : bench.play
+  // An editor has keys of its own for that.
+  usePlayKeys(toggle, { enabled: !empty && !edited })
 
   const menus: BarMenu[] = [
     {
@@ -283,14 +296,14 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         { id: 'line', separator: true },
         { id: 'add', label: 'Add audio files...', disabled: loading },
         { id: 'loop', label: 'New loop...', hint: 'N', disabled: loading },
-        { id: 'compose', label: 'New composition...', hint: 'C', disabled: loading || !canCompose },
+        { id: 'arrange', label: 'New arrangement...', hint: 'A', disabled: loading || !canArrange },
         { id: 'demo', label: 'Add demo loops', disabled: loading },
       ],
     },
     {
       title: 'Music',
       items: [
-        { id: 'play', label: live.playing ? 'Stop' : 'Play', hint: 'P', disabled: empty },
+        { id: 'play', label: live.playing ? 'Stop' : 'Play', hint: 'Space', disabled: empty },
         { id: 'reset', label: 'Leave every area' },
       ],
     },
@@ -307,6 +320,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           ...(fontSizeFits(size) ? {} : { disabled: true, hint: 'window too small' }),
         })),
         { id: 'line-2', separator: true },
+        { id: 'full', label: 'Full screen', glyph: isFull ? '✓' : ' ', disabled: !document.fullscreenEnabled },
         { id: 'tour-start', label: 'Show the tour at the start', glyph: tour.hidden ? ' ' : '✓' },
       ],
     },
@@ -327,14 +341,15 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     export: bench.exportSettings,
     add: bench.pickFiles,
     loop: () => setPicking(true),
-    compose: bench.newComposition,
+    arrange: bench.newArrangement,
     demo: bench.addDemo,
-    play: live.playing ? bench.stop : bench.play,
+    play: toggle,
     reset: bench.reset,
     tour: tour.start,
     light: () => colours.setMode(colours.mode === 'light' ? 'dark' : 'light'),
     themes: () => setThemes(true),
     ...Object.fromEntries(FONT_SIZES.map((size) => [`size-${size}`, () => onFontSize(size)])),
+    full: () => void (isFull ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}),
     'tour-start': () => tour.setHidden(!tour.hidden),
     timing: () => setTiming(true),
     about: () => setAbout(true),
@@ -347,7 +362,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   })
 
   useShortcut('n', () => setPicking(true), { enabled: !loading && !edited })
-  useShortcut('c', bench.newComposition, { enabled: !loading && !edited && canCompose })
+  useShortcut('a', bench.newArrangement, { enabled: !loading && !edited && canArrange })
 
   const volumeSlider = (
     <Row gap={2}>
@@ -361,10 +376,17 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       />
     </Row>
   )
+  const makers = (
+    <Row gap={1}>
+      <Button disabled={loading} onClick={() => setPicking(true)}> New loop (N) </Button>
+      <Button disabled={loading} onClick={bench.pickFiles}> Add files </Button>
+      <Button disabled={loading || !canArrange} onClick={bench.newArrangement}>{roomy ? ' New arrangement (A) ' : ' Arrange (A) '}</Button>
+    </Row>
+  )
   const stemRows = (
     <>
       {empty && (
-        <Text>{loading ? 'Loading...' : 'Drop audio files or a saved project here, or use the File menu. No files? Press N to make a loop. Nothing is uploaded.'}</Text>
+        <Text>{loading ? 'Loading...' : 'Drop audio files or a saved project here, or add them with the button. No files? Press N to make a loop. Nothing is uploaded.'}</Text>
       )}
       {stems.map((stem) => (
         <StemRow
@@ -377,13 +399,13 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           onChange={(part) => bench.changeStem(stem.id, part)}
           loading={loading}
           onCopy={() => bench.copyStem(stem.id)}
-          onRemove={() => (compositionsWith(bench.bench, stem.id).length > 0 ? setRemoving(stem.id) : bench.removeStem(stem.id))}
+          onRemove={() => (arrangementsWith(bench.bench, stem.id).length > 0 ? setRemoving(stem.id) : bench.removeStem(stem.id))}
           onEdit={() => {
             setWithTone(false)
             bench.edit(stem.id)
           }}
           onEffects={() => setEffects(stem.id)}
-          onSave={() => bench.saveLoop(stem.id)}
+          onSave={(format) => bench.saveLoop(stem.id, format)}
         />
       ))}
       {twice.map(({ pair, both }) => (
@@ -411,8 +433,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     <>
       <Panel title="undersong studio">
         <Row gap={2}>
-          <Button shortcut="p" disabled={empty} onClick={live.playing ? bench.stop : bench.play}>
-            {live.playing ? ' ■ Stop (P) ' : ' ► Play (P) '}
+          <Button disabled={empty} onClick={toggle}>
+            {live.playing ? ' ■ Stop (Space) ' : ' ► Play (Space) '}
           </Button>
           <Label>{roomy ? 'Project name' : 'Name'}</Label>
           <TextField width={roomy ? 24 : 18} maxLength={60} value={name} onChange={(next) => bench.change({ name: next })} />
@@ -435,11 +457,15 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         <Beats live={live} beatsPerBar={beatsPerBar} bars={live.playing ? live.bars : bars} />
       </Panel>
       {roomy ? (
-        <Panel title="Stems" height="fill" minHeight={6}>
+        <Panel title="Stems" height="fill" minHeight={7}>
+          {makers}
           <Scroll>{stemRows}</Scroll>
         </Panel>
       ) : (
-        <Panel title="Stems">{stemRows}</Panel>
+        <Panel title="Stems">
+          {makers}
+          {stemRows}
+        </Panel>
       )}
       <Panel title="Triggers" gap={roomy ? 1 : 0}>
         {roomy && areaRows.length > AREA_ROWS ? <Scroll height={AREA_ROWS}>{areaButtons}</Scroll> : <Column>{areaButtons}</Column>}
@@ -471,25 +497,27 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     </>
   )
 
+  const effected = stems.find((stem) => stem.id === effects)
   const removed = stems.find(({ id }) => id === removing)
-  const composer = edited?.composition && (
-    <CompositionEditor
-      key={edited.id} bench={bench.bench} stem={edited} composition={edited.composition} playing={live.playing} loading={loading}
-      onChange={(composition) => bench.changeComposition(edited.id, composition)}
+  const arranger = edited?.arrangement && (
+    <ArrangementEditor
+      key={edited.id} bench={bench.bench} stem={edited} arrangement={edited.arrangement} playing={live.playing} loading={loading}
+      onChange={(arrangement) => bench.changeArrangement(edited.id, arrangement)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
-      onPlay={live.playing ? bench.stop : bench.play} transport={bench.transport}
-      onSave={() => bench.saveLoop(edited.id)}
+      onPlay={toggle} transport={bench.transport}
+      onSave={(format) => bench.saveLoop(edited.id, format)}
       onDone={() => bench.edit(null)}
     />
   )
-  const editor = composer || edited?.pattern && (
+  const editor = arranger || edited?.pattern && (
     <LoopEditor
       key={edited.id} bench={bench.bench} stem={edited} pattern={edited.pattern} playing={live.playing} loading={loading}
       withOthers={bench.withOthers} onWithOthers={bench.setWithOthers}
       onChange={(pattern) => bench.changePattern(edited.id, pattern)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
-      onPlay={live.playing ? bench.stop : bench.play} transport={bench.transport}
-      onSave={() => bench.saveLoop(edited.id)}
+      onPlay={toggle} transport={bench.transport}
+      onSave={(format) => bench.saveLoop(edited.id, format)}
+      onCuts={(cuts) => bench.changeStem(edited.id, cuts)} onShare={() => bench.shareEffects(edited.id)} onHold={bench.holdNote}
       onDone={() => bench.edit(null)}
       onTry={bench.tryNotes} onTryNote={(pattern, note) => bench.tryNote(pattern, note, bench.bench)}
       sounds={stems.filter(({ id }) => id !== edited.id).map((stem) => ({ id: stem.id, name: stemLabel(stem) }))} onLoad={bench.loadSource} startWithTone={withTone}
@@ -510,8 +538,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         onClose={bench.forgetWaiting}
       />
       <Dialog
-        open={removed !== undefined} title="Used in a composition" buttons={REMOVE}
-        message={removed && `${stemLabel(removed)} is played by ${compositionsWith(bench.bench, removed.id).map(stemLabel).join(', ')}. Without it, that part of it goes too. To hear it only in there, let it never play by itself.`}
+        open={removed !== undefined} title="Used in an arrangement" buttons={REMOVE}
+        message={removed && `${stemLabel(removed)} is played by ${arrangementsWith(bench.bench, removed.id).map(stemLabel).join(', ')}. Without it, that part of it goes too. To hear it only in there, let it never play by itself.`}
         onSelect={(id) => {
           if (removed && id === 'never') bench.changeStem(removed.id, { plays: 'never' })
           if (removed && id === 'go') bench.removeStem(removed.id)
@@ -576,8 +604,9 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         </Button>
       </Dialog>
       <EffectsDialog
-        bench={bench.bench} stem={stems.find((stem) => stem.id === effects)}
-        onStem={(part) => effects !== null && bench.changeStem(effects, part)} onBench={bench.change} onClose={() => setEffects(null)}
+        stem={effected} onClose={() => setEffects(null)}
+        onEffects={(change) => effected && bench.changeStem(effected.id, withEffects(effected, change))}
+        onCuts={(cuts) => effected && bench.changeStem(effected.id, cuts)} onShare={() => effected && bench.shareEffects(effected.id)}
       />
       <Dialog
         open={timing} title="BPM, beats and bars" message={TIMING_HELP} buttons={CLOSE}

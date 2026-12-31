@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { barGate, concerns, heardSounds, playedStems, resolvePlayed } from './composition.ts'
+import { DEFAULT_REVERB } from '../effects/effects.ts'
+import { barGate, concerns, heardSounds, playedStems, resolvePlayed, ringBars } from './arrangement.ts'
 import { direct, NO_DIRECTION } from './director.ts'
-import { addRule, addSection, addState, addStem, chooseStems, createCue, removeState, removeStem } from './ops.ts'
+import { addRule, addSection, addState, addStem, chooseStems, createCue, removeState, removeStem, updateStem } from './ops.ts'
 import { parseProject, serializeProject } from './project.ts'
 import type { Cue } from './types.ts'
 import { validateCue } from './validate.ts'
@@ -9,10 +10,10 @@ import { validateCue } from './validate.ts'
 /** A piece with rain that waits for area 1, a pad that doesn't, and a whistle that is in no bar. */
 function tide(rain: number | null = 1, tide = 1): Cue {
   let cue = createCue({ bars: 4 })
-  for (const name of ['rain', 'pad', 'whistle']) cue = addStem(cue, { name, assetId: name, volume: 0.9, reverb: 0.7 })
+  for (const name of ['rain', 'pad', 'whistle']) cue = addStem(cue, { name, assetId: name, volume: 0.9, reverb: { ...DEFAULT_REVERB, amount: 0.7 } })
   cue = addStem(cue, {
-    name: 'tide', volume: 0.5, reverb: 0.5, lowCut: 100,
-    composition: {
+    name: 'tide', volume: 0.5, reverb: { ...DEFAULT_REVERB, amount: 0.5 }, lowCut: 100,
+    arrangement: {
       bars: 4,
       tracks: [
         { stem: 'rain', volume: 0.8, bars: [0, 1, 2, 3], states: ['outside'] }, { stem: 'pad', volume: 0.4, bars: [1, 2] }, { stem: 'whistle', volume: 1, bars: [] },
@@ -28,16 +29,19 @@ const volumes = (cue: Cue, isOutside: boolean) => {
   return Object.fromEntries([...resolvePlayed(cue, playedStems(cue), direction)].map(([id, volume]) => [id.replace('\n', '/'), volume]))
 }
 
-describe('a composition', () => {
+describe('an arrangement', () => {
   it('has a voice for each of its tracks, with the effects of both', () => {
     const tracks = playedStems(tide()).filter(({ track }) => track)
-    expect(tracks.map(({ assetId, volume, reverb, lowCut }) => [assetId, volume, reverb, lowCut])).toEqual([['rain', 0.4, 1, 100], ['pad', 0.2, 1, 100]])
+    expect(tracks.map(({ assetId, volume, reverbs, lowCut }) => [assetId, volume, reverbs.map(({ amount }) => amount), lowCut])).toEqual([['rain', 0.4, [1], 100], ['pad', 0.2, [1], 100]])
+    // Another room is a second one.
+    const hall = updateStem(tide(), 'tide', { reverb: { ...DEFAULT_REVERB, amount: 0.5, seconds: 5 } })
+    expect(playedStems(hall).filter(({ track }) => track)[0]!.reverbs.map(({ amount, seconds }) => [amount, seconds])).toEqual([[0.7, 2], [0.5, 5]])
   })
 
   it('lets a track wait for its state, and never plays a stem twice', () => {
     expect(volumes(tide(), false)).toEqual({ rain: 0, pad: 0, whistle: 0, 'tide/rain': 0, 'tide/pad': 1 })
     expect(volumes(tide(), true)).toEqual({ rain: 0, pad: 0, whistle: 0, 'tide/rain': 1, 'tide/pad': 1 })
-    // Without the composition the stem plays by itself.
+    // Without the arrangement the stem plays by itself.
     expect(volumes(tide(1, 0), true)).toEqual({ rain: 1, pad: 0, whistle: 0, 'tide/rain': 0, 'tide/pad': 0 })
   })
 
@@ -51,14 +55,14 @@ describe('a composition', () => {
     const cue = tide()
     const project = { assets: ['rain', 'pad', 'whistle'].map((id) => ({ id, file: `${id}.ogg` })), cues: [cue] }
     expect(parseProject(serializeProject(project)).cues).toEqual([cue])
-    const withTracks = (tracks: object[]) => ({ ...cue, stems: [...cue.stems, { id: 'x', name: 'x', volume: 1, composition: { bars: 2, tracks } }] }) as Cue
+    const withTracks = (tracks: object[]) => ({ ...cue, stems: [...cue.stems, { id: 'x', name: 'x', volume: 1, arrangement: { bars: 2, tracks } }] }) as Cue
     expect(validateCue(withTracks([{ stem: 'tide', volume: 1, bars: [0] }]))).toHaveLength(1)
     expect(validateCue(withTracks([{ stem: 'pad', volume: 1, bars: [2], states: ['gone'] }]))).toHaveLength(2)
     expect(validateCue({ ...cue, stems: [...cue.stems, { id: 'x', name: 'x', volume: 1 }] })).toHaveLength(1)
   })
 
   it('loses what is taken out of the cue', () => {
-    const tracksOf = (cue: Cue) => cue.stems.at(-1)!.composition!.tracks
+    const tracksOf = (cue: Cue) => cue.stems.at(-1)!.arrangement!.tracks
     expect(tracksOf(removeStem(tide(), 'pad')).map(({ stem }) => stem)).toEqual(['rain', 'whistle'])
     const without = removeState(tide(), 'outside')
     expect(validateCue(without)).toEqual([])
@@ -78,6 +82,16 @@ it('opens and closes a track just before the bar line', () => {
   const part = gate(3, 2)
   expect([0, 500, 1000, 1990].map((i) => part[i])).toEqual([1, 1, 0, 0])
   expect(part[1999]).toBeCloseTo(0.8)
+})
+
+it('rings on into a round only when the end of the loop was heard just before', () => {
+  // A loop of 2 bars in an arrangement of 6.
+  expect(ringBars([0, 1, 2, 3], 6, 2)).toEqual([2, 3, 4, 5])
+  expect(ringBars([0, 2, 5], 6, 2)).toEqual([0, 1])
+  expect(ringBars([0, 1, 2, 3], 4, 4)).toEqual([0, 1, 2, 3])
+  // One that doesn't fit is cut off before its end.
+  expect(ringBars([0, 1, 2, 3], 4, 3)).toEqual([3])
+  expect(ringBars([0, 1], 2, 4)).toEqual([])
 })
 
 describe('choosing stems', () => {

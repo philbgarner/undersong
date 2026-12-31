@@ -13,7 +13,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Make your own',
-    text: 'File > New loop (N) asks for a sound, then shows a grid. Click to add notes, drag to move them. "chords" builds a progression: press 1 to 7. Drag the picture under Sound to shape a note, or cut a tone from your own sound. Done brings you back; Edit > Notes opens it again.',
+    text: 'File > New loop (N) asks for a sound, then shows a grid. Pencil (B) adds notes, Arrow (V) selects and moves them. "chords" builds a progression: press 1 to 7. The tabs below have the sound, its effects, and a piano: play it with A to L. Done brings you back; Edit > Notes opens it again.',
   },
   {
     title: 'Set the time',
@@ -25,15 +25,15 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Play and trigger',
-    text: 'Press Play (P), then "Enter area 1" (1). Its stem comes in on the next bar. Press it again to leave. You can be in several areas at once. "Change on the" and "Fade" set when and how fast stems change.',
+    text: 'Press Play (Space), then "Enter area 1" (1). Its stem comes in on the next bar. Press it again to leave. You can be in several areas at once. "Change on the" and "Fade" set when and how fast stems change.',
   },
   {
     title: 'Layers or loops',
     text: 'An area can add its stems to the others, or switch to them: then the old loop stops and the new one starts from its beginning. Use that for files that are different parts of a song. Keep the fade short.',
   },
   {
-    title: 'Compose',
-    text: 'File > New composition (C) puts your stems together into one longer loop. Click the bars where each one plays. A stem that is set to an area is heard in it only while that area is on. "Save as ogg" makes a fixed mix.',
+    title: 'Arrange',
+    text: 'File > New arrangement (A) puts your stems together into one longer loop. Click the bars where each one plays. A stem that is set to an area is heard in it only while that area is on. "Save as..." makes a fixed mix.',
   },
   {
     title: 'Save it',

@@ -1,9 +1,9 @@
-import { validateComposition } from './composition.ts'
-import { BPM_MAX, BPM_MIN, ECHO_BEATS, ECHO_REPEAT_MAX, FILTER_HERTZ, REVERB_SECONDS } from './limits.ts'
+import { validateArrangement } from './arrangement.ts'
+import { effectProblems } from '../effects/effects.ts'
+import { BPM_MAX, BPM_MIN, FILTER_HERTZ } from './limits.ts'
 import { QUANTIZE, type Cue } from './types.ts'
 
 const isVolume = (value: number) => Number.isFinite(value) && value >= 0
-const isAmount = (value: number | undefined) => value === undefined || (value >= 0 && value <= 1)
 const isWithin = (value: number, { min, max }: { min: number; max: number }) => value >= min && value <= max
 const isCount = (value: number) => Number.isInteger(value) && value >= 1
 
@@ -26,19 +26,12 @@ export function validateCue(cue: Cue): string[] {
   check(cue.bpm >= BPM_MIN && cue.bpm <= BPM_MAX, `The BPM must be from ${BPM_MIN} to ${BPM_MAX}`)
   check(isCount(cue.beatsPerBar), 'The beats per bar must be a whole number from 1')
   check(isCount(cue.bars), 'The length in bars must be a whole number from 1')
-  if (cue.echo) {
-    check(isWithin(cue.echo.beats, ECHO_BEATS), `The echo must take from ${ECHO_BEATS.min} to ${ECHO_BEATS.max} beats`)
-    check(isWithin(cue.echo.repeat, { min: 0, max: ECHO_REPEAT_MAX }), `The repeat of the echo must be from 0 to ${ECHO_REPEAT_MAX}`)
-  }
-  if (cue.reverb) {
-    check(isWithin(cue.reverb.seconds, REVERB_SECONDS), `The reverb must take from ${REVERB_SECONDS.min} to ${REVERB_SECONDS.max} seconds`)
-  }
   const stems = unique('stem', cue.stems)
   const states = unique('state', cue.states)
   const sections = unique('section', cue.sections ?? [])
   unique('rule', cue.rules)
-  // A composition of compositions could end up in itself.
-  const playable = new Set(cue.stems.filter(({ composition }) => !composition).map(({ id }) => id))
+  // An arrangement of arrangements could end up in itself.
+  const playable = new Set(cue.stems.filter(({ arrangement }) => !arrangement).map(({ id }) => id))
 
   const inSection = (what: string, section: string | undefined) =>
     check(section === undefined || sections.has(section), `${what} uses the section "${section}", which doesn't exist`)
@@ -50,13 +43,12 @@ export function validateCue(cue: Cue): string[] {
     for (const [name, value] of [['low cut', stem.lowCut], ['high cut', stem.highCut]] as const) {
       check(value === undefined || isWithin(value, FILTER_HERTZ), `The ${name} of stem "${stem.name}" must be from ${FILTER_HERTZ.min} to ${FILTER_HERTZ.max} Hz`)
     }
-    check(isAmount(stem.echo), `The echo of stem "${stem.name}" must be from 0 to 1`)
-    check(isAmount(stem.reverb), `The reverb of stem "${stem.name}" must be from 0 to 1`)
+    problems.push(...effectProblems(stem, `stem "${stem.name}"`))
     inSection(`Stem "${stem.name}"`, stem.section)
-    check((stem.assetId === undefined) !== (stem.composition === undefined), `Stem "${stem.name}" must have either a sound or a composition`)
-    if (!stem.composition) continue
-    for (const problem of validateComposition(stem.composition, playable)) check(false, `${stem.name}: ${problem}`)
-    for (const state of stem.composition.tracks.flatMap((track) => track.states ?? [])) {
+    check((stem.assetId === undefined) !== (stem.arrangement === undefined), `Stem "${stem.name}" must have either a sound or an arrangement`)
+    if (!stem.arrangement) continue
+    for (const problem of validateArrangement(stem.arrangement, playable)) check(false, `${stem.name}: ${problem}`)
+    for (const state of stem.arrangement.tracks.flatMap((track) => track.states ?? [])) {
       check(states.has(state), `Stem "${stem.name}" uses the state "${state}", which doesn't exist`)
     }
   }

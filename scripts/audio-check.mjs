@@ -54,7 +54,7 @@ try {
   const { port } = server.httpServer.address()
   browser = spawn(
     browserPath,
-    ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${profile}`, `http://127.0.0.1:${port}/`],
+    ['--headless=new', '--no-sandbox', '--no-first-run', '--autoplay-policy=no-user-gesture-required', `--user-data-dir=${profile}`, `http://127.0.0.1:${port}/`],
     { stdio: 'ignore' },
   )
   browser.once('error', deliver.reject)

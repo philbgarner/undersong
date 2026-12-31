@@ -15,6 +15,10 @@ export function useHistory<T>(value: T, onChange: (value: T) => void) {
       last.current = group
       onChange(next)
     },
+    /** Takes back the changes of this group, if they were the last. */
+    cancel(group: string) {
+      if (last.current === group) this.undo()
+    },
     undo() {
       const before = past.at(-1)
       if (before === undefined) return

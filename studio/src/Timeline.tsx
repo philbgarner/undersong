@@ -10,7 +10,7 @@ import { playedBeats } from './useBench.ts'
 
 const SHADE = 0.3
 
-export const TIMELINE_HINT = 'Top edge: click to play from there, drag to repeat a part.'
+export const TIMELINE_HINT = 'Top edge: click to play from there, drag to mark a part that repeats.'
 
 /** The columns that show steps, on one page of the grid. */
 interface Ruler {
