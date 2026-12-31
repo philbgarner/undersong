@@ -2,12 +2,13 @@
 import { useMemo, useRef, useState } from 'react'
 import type { ListItem } from 'atomic-tui'
 import {
-  Button, Checkbox, Column, Dropdown, Label, Panel, RadioGroup, Row, Slider, Spacer, TextField, useGrid, useShortcut,
+  Button, Checkbox, Column, Dropdown, Label, RadioGroup, Row, Slider, Spacer, TextField, useGrid, useShortcut,
 } from 'atomic-tui/react'
 import {
   changeInstrument, isInScale, noteAt, NOTE_NAMES, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, PRESETS, putNote, removeNote, setBars,
   setKey, setStepsPerBeat, STEPS_PER_BEAT, withPreset, type Instrument, type Note, type Pattern, type ScaleId, type Tone,
 } from '../../src/synth/index.ts'
+import { Panel } from './frames.ts'
 import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
 import { ChordBar } from './ChordBar.tsx'
 import { EnvelopeShape } from './EnvelopeShape.ts'
@@ -15,7 +16,8 @@ import { InstrumentDialog } from './InstrumentDialog.tsx'
 import { GRID_LABEL, NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
 import { ENVELOPES, fromSlider, percent, presetInstrument, SOFT, time, toSlider, withLength } from './sound.ts'
 import { ToneDialog, type Source } from './ToneDialog.tsx'
-import { useStep } from './useBench.ts'
+import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
+import { useStep, type Transport } from './useBench.ts'
 import { useHistory } from './useHistory.ts'
 
 const OCTAVE = 12
@@ -93,6 +95,7 @@ export interface LoopEditorProps {
   onChange(pattern: Pattern): void
   onRename(name: string): void
   onPlay(): void
+  transport: Transport
   onSave(): void
   onDone(): void
   onTry(instrument: Instrument, pitches: readonly number[], seconds: number): void
@@ -141,7 +144,7 @@ export function LoopEditor(props: LoopEditorProps) {
   const rows = useMemo(() => rowsOf(pattern, all), [pattern, all])
   const wide = cols >= WIDE_COLS
   const compact = cols < 100 || screenRows < 30
-  const height = Math.min(rows.length, Math.max(ROWS_MAX, drums?.length ?? 0), Math.max(isDrums ? rows.length : 8, screenRows - (compact ? 20 : wide ? 20 : 25) - (mode === 'chords' ? 3 : 0)))
+  const height = Math.min(rows.length, Math.max(ROWS_MAX, drums?.length ?? 0), Math.max(isDrums ? rows.length : 8, screenRows - (compact ? 21 : wide ? 21 : 26) - (mode === 'chords' ? 5 : 0)))
   const lowest = isDrums ? 0 : clamp(rows.findIndex(({ pitch }) => pitch >= low), 0, rows.length - height)
   const shown = useMemo(() => rows.slice(lowest, lowest + height).reverse(), [rows, lowest, height])
   const scroll = (by: number) => {
@@ -289,18 +292,25 @@ export function LoopEditor(props: LoopEditorProps) {
         </Row>
         {compact && !isDrums && <RadioGroup direction="row" items={MODE_ITEMS} value={mode} onChange={(id) => setMode(id as 'notes' | 'chords')} />}
       </Panel>
-      <Panel title={isDrums ? 'Hits' : mode === 'chords' ? 'Chords and notes' : 'Notes'}>
-        {!isDrums && mode === 'chords' && (
+      {!isDrums && mode === 'chords' && (
+        <Panel title="Chords">
           <ChordBar
             pattern={pattern} grid={bench} from={from} to={to} cell={cell} playing={step} compact={compact}
             onChange={change} onShow={(at) => setPage(Math.floor(at / perPage))}
             onHear={(pitches, length) => pattern.instrument && onTry(pattern.instrument, pitches, secondsOf(length))}
           />
-        )}
+        </Panel>
+      )}
+      <Timeline
+        title={isDrums ? 'Hits' : 'Notes'} left={GRID_LABEL} from={from} to={to} cell={cell} beatsPerBar={beatsPerBar} stepsPerBeat={stepsPerBeat} total={total}
+        playing={playing} {...props.transport}
+      >
         <NoteGrid
-          rows={shown} notes={notes} from={from} to={to} cell={cell} stepsPerBeat={stepsPerBeat} stepsPerBar={perBar} playing={step} isDrums={isDrums}
+          rows={shown} notes={notes} from={from} to={to} cell={cell} stepsPerBeat={stepsPerBeat} stepsPerBar={perBar} isDrums={isDrums}
           onPress={press} onDrag={move} onRelease={release} onScroll={scroll} onStretch={stretch}
         />
+      </Timeline>
+      <Below>
         <Row gap={1}>
           <Button disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)}> ◄ </Button>
           <Label>{where}</Label>
@@ -313,7 +323,8 @@ export function LoopEditor(props: LoopEditorProps) {
         <Label>
           {isDrums ? 'Click to add or remove a hit. Shift+click makes it soft.' : `Click: add or remove. Drag: longer, higher, lower.${compact ? '' : ' Shift+click makes a note soft.'}`}
         </Label>
-      </Panel>
+        <Label>{TIMELINE_HINT}</Label>
+      </Below>
       <Panel title="Sound">
         <Row gap={1}>
           <Dropdown width={15} items={presetItems} value={pattern.preset ?? ''} placeholder="Own sound" onChange={setPreset} />

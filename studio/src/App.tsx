@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CellPainter, ListItem, UiNode } from 'atomic-tui'
 import {
-  Button, Column, Dialog, Draw, Dropdown, Label, Log, Menu, Panel, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
+  Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Slider, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
 import { PRESETS } from '../../src/synth/index.ts'
+import { Dialog, Panel } from './frames.ts'
 import { CompositionEditor } from './CompositionEditor.tsx'
 import { EffectsDialog } from './EffectsDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
@@ -470,7 +471,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       key={edited.id} bench={bench.bench} stem={edited} composition={edited.composition} playing={live.playing} loading={loading}
       onChange={(composition) => bench.changeComposition(edited.id, composition)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
-      onPlay={live.playing ? bench.stop : bench.play}
+      onPlay={live.playing ? bench.stop : bench.play} transport={bench.transport}
       onSave={() => bench.saveLoop(edited.id)}
       onDone={() => bench.edit(null)}
     />
@@ -481,7 +482,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       withOthers={bench.withOthers} onWithOthers={bench.setWithOthers}
       onChange={(pattern) => bench.changePattern(edited.id, pattern)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
-      onPlay={live.playing ? bench.stop : bench.play}
+      onPlay={live.playing ? bench.stop : bench.play} transport={bench.transport}
       onSave={() => bench.saveLoop(edited.id)}
       onDone={() => bench.edit(null)}
       onTry={bench.tryNotes}

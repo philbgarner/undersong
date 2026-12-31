@@ -1,4 +1,5 @@
-import { Button, Checkbox, Row, Spacer, Text, Window } from 'atomic-tui/react'
+import { Button, Checkbox, Row, Spacer, Text } from 'atomic-tui/react'
+import { Window } from './frames.ts'
 import type { TourStep, useTour } from './useTour.ts'
 
 export const TOUR_STEPS: readonly TourStep[] = [

@@ -1,6 +1,7 @@
 import type { ListItem } from 'atomic-tui'
-import { Column, Dialog, Dropdown, Label, Row, Scroll, Slider, useGrid } from 'atomic-tui/react'
+import { Column, Dropdown, Label, Row, Scroll, Slider, useGrid } from 'atomic-tui/react'
 import type { Instrument, Wave } from '../../src/synth/index.ts'
+import { Dialog } from './frames.ts'
 import { fromSlider, SETTINGS, toSlider } from './sound.ts'
 
 const WAVE_ITEMS: ListItem[] = [

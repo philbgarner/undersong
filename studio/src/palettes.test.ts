@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { unpackColor, type Color } from 'atomic-tui'
 import { LOG_WARNING, MODES, SCHEMES } from './palettes.ts'
+import { oppositeOf, vignetteOf } from './shades.ts'
+
+const toHex = (color: Color) => {
+  const { r, g, b } = unpackColor(color)
+  return `#${[r, g, b].map((part) => part.toString(16).padStart(2, '0')).join('')}`
+}
 
 function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((at) => {
@@ -22,6 +29,16 @@ for (const mode of MODES) {
     it('is what its mode says', () => {
       expect(luminance(p.surface) > 0.5).toBe(mode === 'light')
     })
+    it('has a mark for the timeline that stands out', () => {
+      expect(contrast(toHex(oppositeOf(p.surface)), p.surface)).toBeGreaterThanOrEqual(3)
+    })
+    it('can be read on every shade of a frame', () => {
+      for (const shade of Object.values(vignetteOf(p.surface, p.surfaceRaised)).map(toHex)) {
+        expect(contrast(p.text, shade)).toBeGreaterThanOrEqual(5.5)
+        expect(contrast(p.textDim, shade)).toBeGreaterThanOrEqual(3.4)
+        expect(contrast(p.title, shade)).toBeGreaterThanOrEqual(4)
+      }
+    })
     it.each([
       ['text', p.text, p.surface, 7],
       ['text on a field', p.text, p.surfaceRaised, 4.5],
@@ -38,3 +55,8 @@ for (const mode of MODES) {
     })
   })
 }
+
+it('marks blue with yellow', () => {
+  const { r, g, b } = unpackColor(oppositeOf('#081038'))
+  expect(Math.min(r, g)).toBeGreaterThan(b + 100)
+})

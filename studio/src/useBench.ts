@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useState } from 'react'
 import { createLog } from 'atomic-tui'
 import {
   beatSeconds, createEngine, fitLength, packProject, PROJECT_EXTENSION, serializeProject, SETTINGS_EXTENSION, uniqueFileName, uniqueId,
-  unpackProject, type Changes,
+  unpackProject, type BeatRange, type Changes,
 } from '../../src/index.ts'
 import { createComposition, createPattern, renderNote, type Composition, type Instrument, type Pattern, type Preset } from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
@@ -96,6 +96,16 @@ function describe({ stems, section }: Changes, { stems: all }: Bench): string {
   return parts.join(', ') || 'nothing changes'
 }
 
+/** Where the music plays from, for the editors. */
+export interface Transport {
+  /** In beats from the start. */
+  caret: number
+  /** The part that repeats, or null for all of it. */
+  range: BeatRange | null
+  onSeek(beat: number): void
+  onRange(range: BeatRange): void
+}
+
 export function useBench() {
   const [bench, setBench] = useState<Bench>(EMPTY_BENCH)
   const [inside, setInside] = useState<ReadonlySet<Area>>(new Set())
@@ -107,6 +117,8 @@ export function useBench() {
   /** The loop or composition that is on the screen. */
   const [editing, setEditing] = useState<string | null>(null)
   const [withOthers, setWithOthers] = useState(true)
+  const [caret, setCaret] = useState(0)
+  const [range, setRange] = useState<BeatRange | null>(null)
   const edited = bench.stems.find((stem) => stem.id === editing && isMade(stem))
   const editedId = edited?.id
   // A composition has the others in it.
@@ -122,6 +134,24 @@ export function useBench() {
   const change = (part: Partial<Bench>) => setBench((old) => withDurations({ ...old, ...part }))
   const changeStem = (id: string, part: Partial<Omit<BenchStem, 'id'>>) =>
     setBench((old) => ({ ...old, stems: old.stems.map((stem) => (stem.id === id ? { ...stem, ...part } : stem)) }))
+
+  /** Back to the whole loop, from its start. Music that plays goes on where it is. */
+  function forgetPlace() {
+    setCaret(0)
+    setRange(null)
+    engine.setRange(null)
+  }
+
+  /** Shows a loop or composition, or the bench with null. A place in one means nothing in another. */
+  function show(id: string | null) {
+    forgetPlace()
+    setEditing(id)
+  }
+
+  /** After an edit that may have made it shorter than the place that was chosen. */
+  function keepPlace(bars: number) {
+    if (Math.max(caret + 1e-6, range?.to ?? 0) > bars * bench.beatsPerBar) forgetPlace()
+  }
 
   /** Adds stems that are made here. Returns the ids. */
   function addLoops(all: readonly ({ name: string } & ({ pattern: Pattern } | { composition: Composition }))[], grid: Partial<Bench> = {}): string[] {
@@ -188,7 +218,7 @@ export function useBench() {
     engine.stop()
     engine.reset()
     setInside(new Set())
-    setEditing(null)
+    show(null)
     for (const { id } of bench.stems) {
       engine.removeAudio(id)
       loops.forget(id)
@@ -330,7 +360,23 @@ export function useBench() {
 
     /** The stem on the screen of notes, if any. */
     edited,
-    edit: setEditing,
+    edit: show,
+    transport: {
+      caret,
+      range,
+      onSeek(beat: number) {
+        setCaret(beat)
+        setRange(null)
+        engine.setRange(null)
+        engine.seek(beat)
+      },
+      onRange(next: BeatRange) {
+        setCaret(next.from)
+        setRange(next)
+        engine.seek(next.from)
+        engine.setRange(next)
+      },
+    } satisfies Transport,
     withOthers,
     setWithOthers,
     tryNotes,
@@ -346,6 +392,7 @@ export function useBench() {
     },
 
     changePattern(id: string, pattern: Pattern) {
+      keepPlace(pattern.bars)
       setBench((old) => withDurations({
         ...old,
         bars: Math.max(old.bars, pattern.bars),
@@ -354,6 +401,7 @@ export function useBench() {
     },
 
     changeComposition(id: string, composition: Composition) {
+      keepPlace(composition.bars)
       setBench((old) => withDurations({
         ...old,
         bars: Math.max(old.bars, composition.bars),
@@ -365,7 +413,7 @@ export function useBench() {
     newComposition() {
       const names = bench.stems.map(({ name }) => name)
       const [id] = addLoops([{ name: uniqueFileName('Composition', names), composition: createComposition(bench.bars) }])
-      if (id) setEditing(id)
+      if (id) show(id)
     },
 
     /** A new loop without notes, in the key of the last one, and on the screen at once. */
@@ -375,7 +423,7 @@ export function useBench() {
       const pattern = createPattern(preset, { bars, ...(last ? { root: last.root, scale: last.scale } : {}) })
       const names = bench.stems.map(({ name }) => name)
       const [id] = addLoops([{ name: uniqueFileName(preset.name, names), pattern }])
-      if (id) setEditing(id)
+      if (id) show(id)
     },
 
     removeStem(id: string) {
@@ -392,7 +440,10 @@ export function useBench() {
       log.add('added four loops made with the synth. Edit shows their notes.')
     },
 
-    play: () => engine.start(),
+    play() {
+      engine.seek(caret)
+      engine.start()
+    },
     stop: () => engine.stop(),
     setVolume(volume: number) {
       loudness = volume
@@ -427,6 +478,12 @@ export function useBench() {
       log.add('reset: outside every area')
     },
   }
+}
+
+/** The beats played so far, counted from the start of the loop, or null when nothing plays. */
+export function playedBeats(beatsPerBar: number): number | null {
+  const { position, bars } = engine.snapshot()
+  return position && (position.loop * bars + position.bar) * beatsPerBar + position.beat + position.phase
 }
 
 export interface LiveStem {
@@ -471,8 +528,7 @@ export function useStep(pattern: Pick<Pattern, 'bars' | 'stepsPerBeat'>, beatsPe
   useEffect(() => {
     let frame = 0
     const look = () => {
-      const { position, bars: round } = engine.snapshot()
-      const beats = position && (position.loop * round + position.bar) * beatsPerBar + position.beat + position.phase
+      const beats = playedBeats(beatsPerBar)
       setStep(beats === null ? null : Math.floor(beats * stepsPerBeat) % (bars * beatsPerBar * stepsPerBeat))
       frame = requestAnimationFrame(look)
     }

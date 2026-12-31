@@ -38,6 +38,8 @@ engine.send('leave', 'crypt')               // and goes again
 
 Events count while the music is stopped too, so it starts in the right state. `reset()` forgets them.
 
+For an editor, `engine.seek(beat)` goes to a beat of the loop, and `engine.setRange({ from, to })` repeats only those beats.
+
 ## Sections
 
 Layers play side by side. A **section** takes the place of another one, and starts from its beginning when it does.

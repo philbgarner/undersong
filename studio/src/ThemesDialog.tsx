@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import type { CellPainter, ListItem } from 'atomic-tui'
-import { Button, Column, Dialog, Draw, Label, List, Panel, RadioGroup, Row } from 'atomic-tui/react'
+import { Button, Column, Draw, Label, List, RadioGroup, Row } from 'atomic-tui/react'
+import { Dialog, Panel } from './frames.ts'
 import { MODES, SCHEMES, type Mode, type Palette } from './palettes.ts'
 import type { Colours } from './themes.ts'
 

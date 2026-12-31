@@ -1,6 +1,7 @@
 import type { ListItem } from 'atomic-tui'
-import { Dialog, Dropdown, Label, Row, Slider, Text } from 'atomic-tui/react'
+import { Dropdown, Label, Row, Slider, Text } from 'atomic-tui/react'
 import { ECHO_REPEAT_MAX, REVERB_SECONDS } from '../../src/index.ts'
+import { Dialog } from './frames.ts'
 import { stemLabel, type Bench, type BenchStem } from './bench.ts'
 
 const BEATS: readonly { beats: number; label: string }[] = [

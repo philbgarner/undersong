@@ -1,5 +1,5 @@
 // The grid that notes are written in: steps from left to right, pitches or drums from top to bottom.
-import { defineControl, type CellPainter, type Color, type ControlView } from 'atomic-tui'
+import { defineControl, mixColor, type CellPainter, type Color, type ControlView } from 'atomic-tui'
 import { controlComponent } from 'atomic-tui/react'
 import type { Note } from '../../src/synth/index.ts'
 import { SOFT } from './sound.ts'
@@ -30,8 +30,6 @@ export interface NoteGridProps {
   cell: number
   stepsPerBeat: number
   stepsPerBar: number
-  /** The step that plays now. */
-  playing: number | null
   /** Drums are only hit, so their length isn't shown. */
   isDrums: boolean
   /** A press, also with Enter on the marked cell. */
@@ -65,7 +63,6 @@ interface NoteGridStyle {
   bar: Color
   note: Color
   soft: Color
-  playing: Color
   cursor: Color
 }
 type View = ControlView<NoteGridProps, NoteGridState, NoteGridStyle>
@@ -90,19 +87,21 @@ function setOver(c: View, over: number | null) {
 const cursorSpot = (c: View, shift = false) => spotAt(c, labelOf(c.props) + c.state.col * c.props.cell, c.state.row, shift)
 
 function paint(c: View, painter: CellPainter) {
-  const { rows, notes, from, to, cell, stepsPerBeat, stepsPerBar, playing, isDrums } = c.props
+  const { rows, notes, from, to, cell, stepsPerBeat, stepsPerBar, isDrums } = c.props
   const { style } = c
   const names = labelOf(c.props)
   rows.forEach(({ pitch, label, isRoot }, y) => {
     const isOver = y === c.state.over
     if (isOver) painter.fill(0, y, names, 1, ' ', { bg: style.over })
     painter.text(0, y, label.slice(0, names - 1), { fg: isRoot ? style.root : isOver ? style.overText : style.text, ...(isOver ? { bg: style.over } : {}) })
+    // Over the shade of the frame, which goes on in it.
+    const stripe = (x: number) => mixColor(painter.get(x, y)?.bg ?? style.stripe, style.stripe, 0.7)
     for (let step = from; step < to; step++) {
       const x = names + (step - from) * cell
       const glyph = step % stepsPerBar === 0 ? '│' : step % stepsPerBeat === 0 ? '┊' : '·'
       const fg = step % stepsPerBar === 0 ? style.bar : step % stepsPerBeat === 0 ? style.beat : style.empty
       const isStriped = Math.floor(step / stepsPerBar) % 2 === 1
-      const behind = step === playing ? { bg: style.playing } : isOver ? { bg: style.over } : isStriped ? { bg: style.stripe } : {}
+      const behind = isOver ? { bg: style.over } : isStriped ? { bg: stripe(x) } : {}
       painter.put(x, y, glyph, { fg, ...behind })
       if (cell > 1) painter.fill(x + 1, y, cell - 1, 1, ' ', behind)
     }
@@ -130,7 +129,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   init: () => ({ col: 0, row: 0, over: null }),
   style: ({ colors }) => ({
     text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim,
-    playing: colors.pressed, cursor: colors.accent,
+    cursor: colors.accent,
   }),
   measure: ({ props }) => ({ cols: labelOf(props) + (props.to - props.from) * props.cell, rows: props.rows.length }),
   focusable: () => true,

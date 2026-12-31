@@ -1,14 +1,16 @@
 // The screen where stems are put together into one loop: a row for each stem, a column for each bar.
 import { useMemo, useRef, useState } from 'react'
 import type { ListItem } from 'atomic-tui'
-import { Button, Column, Dropdown, Label, Panel, Row, Slider, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
+import { Button, Column, Dropdown, Label, Row, Slider, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
 import {
   COMPOSITION_BARS_MAX, isHeard, setCompositionBars, setHeard, setTrackVolume, type Composition,
 } from '../../src/synth/index.ts'
+import { Panel } from './frames.ts'
 import { stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
 import { NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
 import { percent } from './sound.ts'
-import { useStep } from './useBench.ts'
+import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
+import type { Transport } from './useBench.ts'
 import { useHistory } from './useHistory.ts'
 
 const BARS = [1, 2, 4, 8, 12, 16, 24, 32, 48, COMPOSITION_BARS_MAX]
@@ -26,6 +28,7 @@ interface CompositionEditorProps {
   onChange(composition: Composition): void
   onRename(name: string): void
   onPlay(): void
+  transport: Transport
   onSave(): void
   onDone(): void
 }
@@ -44,7 +47,6 @@ export function CompositionEditor(props: CompositionEditorProps) {
   const { cols } = useGrid()
   const compact = cols < ROOMY_COLS
   const { change, undo, canUndo } = useHistory(composition, props.onChange)
-  const beat = useStep({ bars, stepsPerBeat: 1 }, bench.beatsPerBar)
   const [page, setPage] = useState(0)
   const drag = useRef<Drag | null>(null)
   const drags = useRef(0)
@@ -107,7 +109,10 @@ export function CompositionEditor(props: CompositionEditorProps) {
           <Button onClick={props.onDone}> Done </Button>
         </Row>
       </Panel>
-      <Panel title="When each stem plays">
+      <Timeline
+        title={compact ? 'Stems' : 'Stems and bars'} left={labelCols} from={from} to={to} cell={cell} beatsPerBar={bench.beatsPerBar}
+        stepsPerBeat={1 / bench.beatsPerBar} total={bars} playing={playing} {...props.transport}
+      >
         <Row>
           <Label width={labelCols}>Bar</Label>
           <Label>{numbers}</Label>
@@ -115,7 +120,7 @@ export function CompositionEditor(props: CompositionEditorProps) {
         <Row gap={1}>
           <NoteGrid
             rows={rows} notes={blocks} from={from} to={to} cell={cell} stepsPerBeat={1} stepsPerBar={GROUP} labelCols={labelCols} isDrums
-            playing={beat === null ? null : Math.floor(beat / bench.beatsPerBar)} onPress={press} onDrag={move} onRelease={() => (drag.current = null)}
+            onPress={press} onDrag={move} onRelease={() => (drag.current = null)}
           />
           <Column>
             {stems.map((one) => {
@@ -133,6 +138,8 @@ export function CompositionEditor(props: CompositionEditorProps) {
             })}
           </Column>
         </Row>
+      </Timeline>
+      <Below>
         <Row gap={1}>
           <Button disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)}> ◄ </Button>
           <Label>{`bars ${from + 1}-${to} of ${bars}`}</Label>
@@ -143,7 +150,8 @@ export function CompositionEditor(props: CompositionEditorProps) {
         </Row>
         <Label>Click or drag over the bars where a stem is to play.</Label>
         <Label>{compact ? 'Changes to a stem are heard here too.' : 'The mix is a stem of its own. When you change one of these stems, with its notes or effects, the mix follows.'}</Label>
-      </Panel>
+        <Label>{TIMELINE_HINT}</Label>
+      </Below>
     </>
   )
 }

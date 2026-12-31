@@ -1,8 +1,9 @@
 // Cuts a tone out of a sound: a piece so short that, repeated, it is one wave. Any note can be played with it.
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import type { CellPainter, ListItem } from 'atomic-tui'
-import { Button, Checkbox, Dialog, Draw, Dropdown, Label, Row, Slider, Text, useGrid, useTheme } from 'atomic-tui/react'
+import { Button, Checkbox, Draw, Dropdown, Label, Row, Slider, Text, useGrid, useTheme } from 'atomic-tui/react'
 import { cutTone, loudestAt, TONE_SECONDS, toneWave, type Tone } from '../../src/synth/index.ts'
+import { Dialog } from './frames.ts'
 import { pickFiles } from './browserFiles.ts'
 
 /** One channel of a sound, to cut from. */

@@ -227,6 +227,44 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const off = one.reduce((worst, value, i) => Math.max(worst, Math.abs(value - (two[i] ?? 0))), 0)
     return { ok: off < 1e-6, detail: `off by ${off}` }
   },
+  async 'a range repeats exactly, and seeking lands on the beat'() {
+    // Beats 5 to 8 of a 4-bar loop with a click on each beat, louder on beat 5; then on from beat 13 of the whole.
+    const audio = buffer(8, (data) => {
+      for (let beat = 0; beat < 16; beat++) data[Math.round(beat * 0.5 * RATE)] = beat === 5 ? 1 : beat === 13 ? 0.8 : 0.4
+    })
+    const context = new OfflineAudioContext(1, 70 * RATE, RATE)
+    const engine = createEngine({ context, volume: 1 })
+    engine.setCue(together(['a'], { bars: 4 }))
+    await engine.setAudio('a', audio)
+    engine.setRange({ from: 5, to: 8 })
+    engine.start()
+    void context.suspend(61).then(() => {
+      const { currentTime } = context
+      engine.setRange(null)
+      engine.seek(13)
+      sought = currentTime + START
+      return context.resume()
+    })
+    let sought = 0
+    const sound = (await context.startRendering()).getChannelData(0)
+    const near = (time: number) => Math.max(...[-1, 0, 1].map((by) => value(sound, time + by / RATE)))
+    // The first click of all is under the short fade in.
+    const range = Array.from({ length: 119 }, (_, i) => Math.abs(near(START + (i + 1) * 0.5) - ((i + 1) % 3 === 0 ? 1 : 0.4)))
+    const after = [1, 2, 3, 4].map((beat) => near(sought + beat * 0.5))
+    const worstOff = Math.max(...range, ...after.map((one) => Math.abs(one - 0.4)))
+    return { ok: worstOff < 0.02, detail: `clicks off by ${worstOff.toFixed(3)} at most, after 60 s of repeats` }
+  },
+  async 'a range that cuts through a tone has no click'() {
+    const audio = buffer(8, (data) => data.forEach((_, i) => (data[i] = 0.5 * Math.sin((2 * Math.PI * 100.3 * i) / RATE))))
+    const context = new OfflineAudioContext(1, 4 * RATE, RATE)
+    const engine = createEngine({ context, volume: 1 })
+    engine.setCue(together(['a'], { bars: 4 }))
+    await engine.setAudio('a', audio)
+    engine.setRange({ from: 1.25, to: 2.5 })
+    engine.start()
+    const step = biggestStep((await context.startRendering()).getChannelData(0))
+    return { ok: step < 0.03, detail: `biggest step ${step.toFixed(4)}` }
+  },
   async 'a loop from the synth has no seam as an ogg file'() {
     // A bell that is struck just before the end rings on over the seam.
     const bell = createPattern(PRESETS.find(({ id }) => id === 'bell'), { bars: 1 })

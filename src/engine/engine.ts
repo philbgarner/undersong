@@ -11,10 +11,20 @@ const START_DELAY = 0.1
 const LEAD = 0.01
 /** The shortest fade. A jump in volume clicks. */
 const MIN_FADE = 0.01
+/** The fade in where the music starts in the middle. Short, so that a beat there keeps its attack. */
+const SEEK_FADE = 0.003
+/** Before the end of a range, a stem fades to what comes just before the start of it. */
+const SEAM = 0.005
 /** The time constant for volumes that move outside the lanes. */
 const SMOOTHING = 0.005
 /** The fade after an edit of the cue. */
 const EDIT_FADE = 0.05
+
+/** A part of the loop, in beats from its start. `to` is where it ends. */
+export interface BeatRange {
+  from: number
+  to: number
+}
 
 type EffectKind = 'echo' | 'reverb'
 const EFFECTS: readonly EffectKind[] = ['echo', 'reverb']
@@ -67,7 +77,7 @@ export interface EngineSnapshot {
   playing: boolean
   /** The context's time now. */
   time: number
-  /** In the loop of the section, or of the cue when no section plays. Null when not playing. */
+  /** In the loop of the section, or of the cue when no section plays. Null when not playing. In a range, `loop` stays 0. */
   position: Position | null
   /** The length of that loop, also when not playing. */
   bars: number
@@ -89,6 +99,13 @@ export interface Engine {
   setCue(cue: Cue): void
   /** Call it from a click or key press the first time: browsers allow no sound before that. */
   start(): void
+  /** Goes to a beat of the loop, counted from 0. While stopped, start() begins there, and each time after that too. */
+  seek(beat: number): void
+  /**
+   * Plays only a part of the loop, again and again, or all of it with null. Each stem repeats that part of its own audio. It is
+   * for editing: while it is set, changes wait for beats and bars counted from its start. Another cue forgets it, and the seek.
+   */
+  setRange(range: BeatRange | null): void
   /** What the events led to is kept, also of events sent while stopped. reset() forgets it. */
   stop(): void
   /** Something happened in the game, such as send('enter', 'crypt'). Returns the changes it leads to. */
@@ -137,7 +154,10 @@ interface Part {
 
 /** What is going on while the music plays. */
 interface Playback {
+  /** The time its beats count from. */
   start: number
+  /** When the first sound was to be heard. */
+  begin: number
   /** The stems without a section. */
   base: Part
   current: Part | null
@@ -161,6 +181,9 @@ export function createEngine(options: EngineOptions = {}): Engine {
   let cue: Cue | null = null
   let direction: Direction = NO_DIRECTION
   let playback: Playback | null = null
+  /** Where start() begins, in beats. */
+  let startBeat = 0
+  let range: BeatRange | null = null
   /** Only those that a stem uses, and only while the music plays. */
   let effects = new Map<EffectKind, Effect>()
   let disposed = false
@@ -307,14 +330,40 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return padded
   }
 
+  /** The range of a stem as a loop of its own, so that it repeats without help from the page. */
+  function cutRange(buffer: AudioBuffer, own: number, from: number, seconds: number): AudioBuffer {
+    const { sampleRate, numberOfChannels } = buffer
+    const frames = Math.ceil(seconds * sampleRate - 1e-3)
+    const [round, first, length] = [own * sampleRate, from * sampleRate, seconds * sampleRate]
+    const fade = Math.min(SEAM * sampleRate, length / 2)
+    const cut = context.createBuffer(numberOfChannels, frames, sampleRate)
+    for (let channel = 0; channel < numberOfChannels; channel++) {
+      const data = buffer.getChannelData(channel)
+      const read = (i: number) => {
+        const at = Math.floor((((first + i) % round) + round) % round + 1e-3)
+        // One sample less comes from rounding, not from a gap in the music.
+        return data[at] ?? (at === data.length ? (data[0] ?? 0) : 0)
+      }
+      const out = new Float32Array(frames)
+      for (let i = 0; i < frames; i++) {
+        const share = Math.max(0, 1 - (length - i) / fade)
+        out[i] = share > 0 ? read(i) * (1 - share) + read(i - length) * share : read(i)
+      }
+      cut.copyToChannel(out, channel)
+    }
+    return cut
+  }
+
   function startVoice(playing: Cue, stem: Stem, part: Part) {
     const buffer = audio.get(stem.assetId)
     if (!buffer) return
-    const { seconds } = fitLength(playing, buffer.duration)
+    const own = fitLength(playing, buffer.duration).seconds
+    const beat = beatSeconds(playing)
+    const seconds = range ? (range.to - range.from) * beat : own
     const fader = context.createGain()
     const trim = context.createGain()
     const source = context.createBufferSource()
-    source.buffer = atLeast(buffer, seconds)
+    source.buffer = range ? cutRange(buffer, own, range.from * beat, seconds) : atLeast(buffer, seconds)
     source.loop = true
     source.loopStart = 0
     source.loopEnd = seconds
@@ -482,13 +531,22 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return changes
   }
 
-  function begin() {
+  function begin(beat = startBeat) {
     if (!cue) return
-    const start = toFrame(now() + START_DELAY)
+    const time = now()
+    const at = toFrame(time + START_DELAY)
+    const first = range && (beat < range.from || beat >= range.to) ? range.from : beat
+    const start = at - (first - (range?.from ?? 0)) * beatSeconds(cue)
     resetLanes()
     const section = resolveSection(cue, direction)
-    const open = (id: string | null) => openPart(cue as Cue, id, start, start, steadyLane(1))
-    playback = { start, base: open(null), current: section === null ? null : open(section), change: null, ending: [] }
+    const open = (id: string | null) => openPart(cue as Cue, id, start, at, first === 0 ? steadyLane(1) : retarget(steadyLane(0), 1, time, at, SEEK_FADE))
+    playback = { start, begin: at, base: open(null), current: section === null ? null : open(section), change: null, ending: [] }
+  }
+
+  /** Goes on from another beat, or with another range. */
+  function restart(beat: number) {
+    stopParts()
+    begin(beat)
   }
 
   /** The loop that plays now. */
@@ -496,6 +554,15 @@ export function createEngine(options: EngineOptions = {}): Engine {
     const section = playing.sections?.find(({ id }) => id === active.current?.section)
     const { bpm, beatsPerBar } = playing
     return { grid: { bpm, beatsPerBar, bars: section?.bars ?? playing.bars }, origin: active.current?.origin ?? active.start }
+  }
+
+  function positionNow(playing: Cue, active: Playback): Position {
+    const { grid, origin } = currentLoop(playing, active)
+    const time = Math.max(heardTime(), active.begin)
+    if (!range) return positionAt(grid, origin, time)
+    const beat = beatSeconds(grid)
+    const into = (Math.max(0, time - origin) / beat) % (range.to - range.from)
+    return { ...positionAt(grid, 0, (range.from + into) * beat), loop: 0 }
   }
 
   function stemSnapshot(stem: Stem, time: number): StemSnapshot {
@@ -565,6 +632,10 @@ export function createEngine(options: EngineOptions = {}): Engine {
       if (problems.length > 0) throw new Error(`The cue can't be played. ${problems.join('. ')}.`)
       const before = cue
       cue = next
+      if (before?.id !== next.id) {
+        startBeat = 0
+        range = null
+      }
       direction = before?.id === next.id ? pruneDirection(next, direction) : NO_DIRECTION
       for (const id of [...lanes.keys()]) if (!next.stems.some((stem) => stem.id === id)) lanes.delete(id)
       const sameTime = before?.id === next.id && before.bpm === next.bpm && before.beatsPerBar === next.beatsPerBar
@@ -588,6 +659,22 @@ export function createEngine(options: EngineOptions = {}): Engine {
       // Not for an offline context, which its owner starts. Until it resumes its time stands still, so everything can be scheduled already.
       if ('close' in context && context.state === 'suspended') void (context as AudioContext).resume()
       begin()
+      notify()
+    },
+
+    seek(beat) {
+      if (!(Number.isFinite(beat) && beat >= 0)) throw new Error('A beat to go to must be 0 or more')
+      startBeat = beat
+      if (playback) restart(beat)
+      notify()
+    },
+
+    setRange(next) {
+      if (next && !(Number.isFinite(next.to) && next.from >= 0 && next.to > next.from)) throw new Error('A range must end after its start')
+      if (next?.from === range?.from && next?.to === range?.to) return
+      const position = cue && playback ? positionNow(cue, playback) : null
+      range = next && { from: next.from, to: next.to }
+      if (cue && position) restart(position.bar * cue.beatsPerBar + position.beat + position.phase)
       notify()
     },
 
@@ -619,6 +706,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
           const rule = rules.find((one) => mentions(one, stem)) ?? first
           if (rule.quantize === 'now' || !playback) return { at: time, fade: rule.fade }
           const { grid, origin } = currentLoop(playing, playback)
+          if (range) grid.bars = (range.to - range.from) / grid.beatsPerBar
           return { at: nextBoundary(grid, origin, time + LEAD, rule.quantize), fade: rule.fade }
         },
         (stem) => rules.some((rule) => mentions(rule, stem)),
@@ -649,7 +737,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
       return {
         playing: playback !== null,
         time,
-        position: loop && positionAt(loop.grid, loop.origin, heardTime()),
+        position: cue && playback ? positionNow(cue, playback) : null,
         bars: loop?.grid.bars ?? cue?.bars ?? 1,
         section: playback?.current?.section ?? null,
         nextSection: change ? { to: change.to, at: change.at } : null,

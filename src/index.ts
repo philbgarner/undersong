@@ -7,6 +7,7 @@ export {
   createEngine,
   type AudioInfo,
   type AudioInput,
+  type BeatRange,
   type Changes,
   type Engine,
   type EngineOptions,

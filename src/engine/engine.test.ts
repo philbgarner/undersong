@@ -237,3 +237,69 @@ describe('effects', () => {
     expect(context.effects).toHaveLength(echoRepeats(DEFAULT_ECHO.repeat) + 1)
   })
 })
+
+describe('seeking', () => {
+  const offsets = () => context.sources.filter((source) => source.loop && source.stopped === null).map((source) => source.started!.offset)
+  const beats = () => {
+    const { bar, beat, phase } = engine.snapshot().position!
+    return bar * 4 + beat + phase
+  }
+
+  it('starts at the beat that was chosen, every time', () => {
+    engine.seek(5)
+    engine.start()
+    expect(offsets()).toEqual([2.5, 2.5, 2.5])
+    expect(beats()).toBeCloseTo(5)
+    at(1.1)
+    expect(beats()).toBeCloseTo(7)
+    engine.stop()
+    engine.start()
+    expect(beats()).toBeCloseTo(5)
+  })
+
+  it('goes there while it plays', () => {
+    engine.start()
+    at(3)
+    engine.seek(14)
+    at(3.1)
+    expect(beats()).toBeCloseTo(14)
+    at(4.6)
+    // Past the end of the loop.
+    expect(beats()).toBeCloseTo(1)
+    expect(() => engine.seek(-1)).toThrow()
+  })
+
+  it('repeats a range, and goes on from there without it', () => {
+    engine.setRange({ from: 4, to: 6 })
+    engine.start()
+    const playing = context.sources.filter((source) => source.loop && source.stopped === null)
+    expect(playing.map(({ loopEnd, started }) => [loopEnd, started!.offset])).toEqual([[1, 0], [1, 0], [1, 0]])
+    at(0.1 + 2.75)
+    expect(beats()).toBeCloseTo(5.5)
+    engine.setRange(null)
+    at(2.95)
+    expect(beats()).toBeCloseTo(5.5)
+    at(3.95)
+    expect(beats()).toBeCloseTo(7.5)
+    expect(() => engine.setRange({ from: 2, to: 2 })).toThrow()
+  })
+
+  it('keeps its place in a range that is set around it', () => {
+    engine.start()
+    at(0.1 + 2.5)
+    engine.setRange({ from: 4, to: 8 })
+    at(0.2 + 2.5)
+    expect(beats()).toBeCloseTo(5)
+    engine.setRange({ from: 8, to: 9 })
+    expect(beats()).toBeCloseTo(8)
+  })
+
+  it('counts from the start of a range for changes that wait', () => {
+    engine.setRange({ from: 2, to: 5 })
+    engine.start()
+    at(1)
+    const cue = addRule(areas(), { on: 'go', state: 'one', quantize: 'loop' })
+    engine.setCue(cue)
+    expect(engine.send('go').stems[0]!.at).toBeCloseTo(1.6)
+  })
+})
