@@ -45,6 +45,18 @@ describe('an arrangement', () => {
     expect(volumes(tide(1, 0), true)).toEqual({ rain: 1, pad: 0, whistle: 0, 'tide/rain': 0, 'tide/pad': 0 })
   })
 
+  it('silences a track in a state that it leaves out, whatever else is on', () => {
+    const base = tide()
+    const cue: Cue = { ...base, stems: base.stems.map((stem) => (stem.arrangement ? { ...stem, arrangement: { ...stem.arrangement, tracks: stem.arrangement.tracks.map((track) => (track.stem === 'pad' ? { ...track, except: ['outside'] } : track)) } } : stem)) }
+    expect([volumes(cue, false)['tide/pad'], volumes(cue, true)['tide/pad']]).toEqual([1, 0])
+    expect(playedStems(cue).filter((one) => concerns(cue, cue.rules[0]!, one)).map(({ track }) => track?.stem ?? null)).toContain('pad')
+    expect(parseProject(serializeProject({ assets: ['rain', 'pad', 'whistle'].map((id) => ({ id, file: `${id}.ogg` })), cues: [cue] })).cues).toEqual([cue])
+    expect(validateCue({ ...cue, states: cue.states.filter(({ id }) => id !== 'outside'), rules: [] }).length).toBeGreaterThan(1)
+    const without = removeState(cue, 'outside')
+    expect(validateCue(without)).toEqual([])
+    expect(volumes(without, false)['tide/pad']).toBe(1)
+  })
+
   it('knows which rules are about a track', () => {
     const cue = tide(null)
     const about = playedStems(cue).filter((one) => concerns(cue, cue.rules[0]!, one)).map(({ track }) => track?.stem)

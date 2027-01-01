@@ -42,6 +42,8 @@ export interface PlayedStem extends Omit<Stem, 'echo' | 'reverb'> {
     of: number
     /** It is heard only while one of these is active. */
     states?: readonly string[]
+    /** It is silent while one of these is. */
+    except?: readonly string[]
   }
 }
 
@@ -68,7 +70,7 @@ export function playedStems({ stems }: Cue): PlayedStem[] {
   return stems.flatMap((stem): PlayedStem[] => {
     const { arrangement, assetId, echo, reverb, ...rest } = stem
     if (!arrangement) return assetId === undefined ? [] : [{ ...rest, assetId, echoes: together([echo]), reverbs: together([reverb]) }]
-    return arrangement.tracks.flatMap(({ stem: id, volume, bars, states }) => {
+    return arrangement.tracks.flatMap(({ stem: id, volume, bars, states, except }) => {
       const source = stems.find((one) => one.id === id)
       if (source?.assetId === undefined || bars.length === 0) return []
       return [{
@@ -80,7 +82,7 @@ export function playedStems({ stems }: Cue): PlayedStem[] {
         ...cutsOf(source, stem),
         echoes: together([source.echo, echo]),
         reverbs: together([source.reverb, reverb]),
-        track: { arrangement: stem.id, stem: id, bars, of: arrangement.bars, ...(states ? { states } : {}) },
+        track: { arrangement: stem.id, stem: id, bars, of: arrangement.bars, ...(states ? { states } : {}), ...(except ? { except } : {}) },
       }]
     })
   })
@@ -100,7 +102,11 @@ export function resolvePlayed(cue: Cue, played: readonly PlayedStem[], direction
   const active = new Set(activeStates(cue, direction).map(({ id }) => id))
   return new Map(played.map((one) => {
     const { id, track } = one
-    if (track) return [id, !track.states || track.states.some((state) => active.has(state)) ? (mix.get(track.arrangement) ?? 0) : 0]
+    if (track) {
+      const isOn = (state: string) => active.has(state)
+      const isHeard = (track.states?.some(isOn) ?? true) && !track.except?.some(isOn)
+      return [id, isHeard ? (mix.get(track.arrangement) ?? 0) : 0]
+    }
     const isTaken = arrangementsOf(cue, id).some((arrangement) => {
       if ((mix.get(arrangement.id) ?? 0) === 0) return false
       // Two of the same section are only ever heard together, two of different ones never.
@@ -139,7 +145,7 @@ export function heardSounds(cue: Cue, events: readonly (readonly [event: string,
 /** Whether a rule decides about a played stem, and not only about others. */
 export function concerns(cue: Cue, rule: Rule, { id, track }: PlayedStem): boolean {
   const mix = cue.states.find((state) => state.id === rule.state)?.mix ?? {}
-  if (track) return Object.hasOwn(mix, track.arrangement) || (track.states?.includes(rule.state) ?? false)
+  if (track) return Object.hasOwn(mix, track.arrangement) || [...(track.states ?? []), ...(track.except ?? [])].includes(rule.state)
   return Object.hasOwn(mix, id) || arrangementsOf(cue, id).some((arrangement) => Object.hasOwn(mix, arrangement.id))
 }
 

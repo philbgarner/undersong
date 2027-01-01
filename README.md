@@ -82,7 +82,7 @@ cue = addStem(cue, {
     bars: 32,
     tracks: [
       { stem: 'pad', volume: 0.5, bars: [0, 1, 2, 3] },
-      { stem: 'rain', volume: 0.8, bars: [0, 1, 2, 3, 4, 5], states: ['outdoors'] }, // only while that state is active
+      { stem: 'rain', volume: 0.8, bars: [0, 1, 2, 3, 4, 5], states: ['outdoors'] }, // only while that state is active; `except` is the opposite
     ],
   },
 })
@@ -174,7 +174,8 @@ A click gives the beat there, and a bar is counted in before a recording starts.
 Space plays and stops. Knobs and faders are dragged, with Shift for small steps, or turned with the arrow keys; a knob takes the wheel too. A double click goes back to the start, and the value can be typed.
 "New arrangement" puts stems together bar by bar into one longer piece. The list shows its stems inside it.
 A stem set to "in arrangement" can be in several, and plays whenever one of them does. One of an area waits for that area there too, and one set to
-"never" is silent everywhere.
+"never" is silent everywhere. "not in area 1" is the opposite of "in area 1": in arrangements, the stem is silent while that area is on. A stem that is
+in no arrangement then plays by itself everywhere else.
 
 ```bash
 npm install

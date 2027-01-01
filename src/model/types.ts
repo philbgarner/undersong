@@ -19,6 +19,8 @@ export interface Track {
   bars: readonly number[]
   /** The ids of states: it is heard only while one of them is active. Left out: whenever the arrangement is. */
   states?: readonly string[]
+  /** The ids of states: it is silent while one of them is active, whatever `states` says. */
+  except?: readonly string[]
 }
 
 /** Stems put together bar by bar. While it plays, they are heard as a part of it and not by themselves as well. */

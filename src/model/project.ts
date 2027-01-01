@@ -133,6 +133,7 @@ const readTrack = (from: Fields, where: string): Track => ({
   volume: number(from, 'volume', where),
   bars: listOf(from, 'bars', where, 'number'),
   ...optional(from, 'states', where, (track, key, place) => listOf(track, key, place, 'string')),
+  ...optional(from, 'except', where, (track, key, place) => listOf(track, key, place, 'string')),
 })
 
 function readArrangement(from: Fields, key: string, asWhere: string): Arrangement {

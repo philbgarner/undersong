@@ -1,5 +1,5 @@
-// The bench is simpler than a cue: every stem plays always, never, only as a part of arrangements, or while the player is in one
-// area. An area either adds its stems to the others, or its stems take the place of what played.
+// The bench is simpler than a cue: every stem plays always, never, only as a part of arrangements, while the player is in one
+// area, or while the player isn't. An area either adds its stems to the others, or its stems take the place of what played.
 import { patternSeconds, PRESETS, removeTrack, usedStems, type Arrangement, type Pattern } from '../../src/synth/index.ts'
 import {
   addRule, addSection, addState, addStem, createCue, DEFAULT_ECHO, DEFAULT_REVERB, FILTER_HERTZ, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
@@ -10,13 +10,26 @@ import {
 export type Area = `${number}`
 /**
  * When a stem plays. In an arrangement, one that plays always or in 'arrangement' follows that, one of an area waits for the area
- * there too, and one that never plays is silent there too. 'arrangement' is not for arrangements themselves.
+ * there too, and one that never plays is silent there too. 'arrangement' is not for arrangements themselves. 'not-1' is silent in
+ * area 1. If arrangements have such a stem, it plays only in them, and otherwise by itself.
  */
-export type Plays = 'always' | 'never' | 'arrangement' | Area
+export type Plays = 'always' | 'never' | 'arrangement' | Area | `not-${Area}`
 
-const areaOf = (plays: Plays): Area | null => (plays === 'always' || plays === 'never' || plays === 'arrangement' ? null : plays)
+const isNot = (plays: Plays): plays is `not-${Area}` => plays.startsWith('not-')
+/** The area it waits for. */
+const areaOf = (plays: Plays): Area | null => (plays === 'always' || plays === 'never' || plays === 'arrangement' || isNot(plays) ? null : plays)
+/** The area that it is silent in. */
+const awayFrom = (plays: Plays): Area | null => (isNot(plays) ? (plays.slice('not-'.length) as Area) : null)
 /** Whether it waits for an area. */
 export const isInArea = (plays: Plays) => areaOf(plays) !== null
+/** Whether it is silent in an area. */
+export const isOutOfArea = isNot
+
+export function playsLabel(plays: Plays): string {
+  if (plays === 'arrangement') return 'in arrangement'
+  const [area, away] = [areaOf(plays), awayFrom(plays)]
+  return area ? `in area ${area}` : away ? `not in area ${away}` : plays
+}
 
 /** The first `count` areas. */
 export const areaList = (count: number): Area[] => Array.from({ length: count }, (_, i): Area => `${i + 1}`)
@@ -94,7 +107,7 @@ export const defaultPlays = (index: number): Plays => (index === 0 ? 'always' : 
 
 /** How many areas these stems need, and no fewer than `least`. */
 export const areasFor = (stems: readonly Pick<BenchStem, 'plays'>[], least: number) =>
-  Math.max(least, ...stems.map(({ plays }) => Number(areaOf(plays) ?? 0)))
+  Math.max(least, ...stems.map(({ plays }) => Number(areaOf(plays) ?? awayFrom(plays) ?? 0)))
 
 const areaId = (area: Area) => `area-${area}`
 
@@ -129,12 +142,17 @@ const filtersOf = ({ lowCut = FILTER_HERTZ.min, highCut = FILTER_HERTZ.max }: { 
 
 export const hasEffects = (stem: BenchStem) => Object.values(effectsOf(stem)).some(({ amount }) => amount > 0) || Object.keys(filtersOf(stem)).length > 0
 
-/** The arrangement as the engine plays it: a stem of an area is heard in it only while that area is on, and one that never plays not at all. */
+/**
+ * The arrangement as the engine plays it: a stem of an area is heard in it only while that area is on, or only while it isn't, and one that
+ * never plays not at all.
+ */
 const liveArrangement = (arrangement: Arrangement, stems: readonly BenchStem[]): Arrangement => ({
   ...arrangement,
   tracks: arrangement.tracks.map((track) => {
     const plays = stems.find(({ id }) => id === track.stem)?.plays ?? 'never'
     const area = areaOf(plays)
+    const away = awayFrom(plays)
+    if (away) return { ...track, except: [areaId(away)] }
     return area ? { ...track, states: [areaId(area)] } : plays === 'never' ? { ...track, states: [] } : track
   }),
 })
@@ -158,6 +176,9 @@ export function editingBench(bench: Bench, id: string, withOthers: boolean): Ben
     const quiet = arrangement || plays === 'never' ? 'never' : 'arrangement'
     if (!withOthers) return quiet
     if (bench.mode === 'layers' || plays === 'never') return plays
+    // This one goes on while the others take each other's place. No area is on here, so its own has to be ruled out.
+    if (isNot(plays)) return awayFrom(plays) === place ? 'never' : plays
+    if (plays === 'always' && place && isNot(place)) return plays
     // Loops that take each other's place are never heard together, only those of one place.
     return plays === place && plays !== 'arrangement' ? 'always' : isInArea(plays) ? 'never' : quiet
   }
@@ -233,7 +254,7 @@ export const withoutStem = (bench: Bench, id: string): Bench => ({
 /** Pairs of arrangements that can be heard together and have some of the same stems: those are then heard twice. */
 export function doubled({ mode, stems }: Pick<Bench, 'mode' | 'stems'>): { pair: [BenchStem, BenchStem]; both: BenchStem[] }[] {
   const together = (a: Plays, b: Plays) =>
-    a !== 'never' && b !== 'never' && (mode === 'layers' || a === b)
+    a !== 'never' && b !== 'never' && awayFrom(a) !== b && awayFrom(b) !== a && (mode === 'layers' || a === b || isNot(a) || isNot(b))
   const mixes = stems.filter(({ arrangement }) => arrangement)
   return mixes.flatMap((one, i) => mixes.slice(i + 1).flatMap((other) => {
     if (!together(one.plays, other.plays)) return []
@@ -245,6 +266,14 @@ export function doubled({ mode, stems }: Pick<Bench, 'mode' | 'stems'>): { pair:
 /** That a stem never plays is said outright: one that nothing says anything about plays only in arrangements. */
 const silenced = (stems: readonly BenchStem[]) =>
   Object.fromEntries(stems.filter(({ plays, arrangement }) => plays === 'never' && !arrangement).map(({ id }) => [id, 0]))
+
+/** The stems that are silent in one area. */
+const silentIn = (area: Area, stems: readonly BenchStem[]) =>
+  Object.fromEntries(stems.filter(({ plays }) => awayFrom(plays) === area).map(({ id }) => [id, 0]))
+
+/** Those play by themselves everywhere else, unless arrangements have them. */
+const elsewhere = (stems: readonly BenchStem[]) =>
+  Object.fromEntries(stems.filter(({ id, plays }) => isNot(plays) && arrangementsWith({ stems }, id).length === 0).map(({ id }) => [id, 1]))
 
 /** Every place is a section, with the stems that play there. An area without stems changes nothing. */
 function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Bench): Cue {
@@ -258,11 +287,11 @@ function loopsCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Benc
       cue = addSection(cue, { id, name, bars: length })
       for (const stem of own) cue = addStem(cue, cueStem(stem, stems, id))
     }
-    cue = addState(cue, { id, name, ...(plays === 'always' ? { mix: silenced(stems) } : {}), ...(own.length > 0 ? { section: id } : {}) })
+    cue = addState(cue, { id, name, mix: plays === 'always' ? { ...elsewhere(stems), ...silenced(stems) } : silentIn(plays, stems), ...(own.length > 0 ? { section: id } : {}) })
     if (plays !== 'always') cue = addRule(cue, { on: 'enter', off: 'leave', target: plays, state: id, quantize, fade })
   }
-  // Silent, but still shown.
-  for (const stem of stems) if (stem.plays === 'never' || stem.plays === 'arrangement') cue = addStem(cue, cueStem(stem, stems))
+  // Silent but still shown, or not of one place.
+  for (const stem of stems) if (stem.plays === 'never' || stem.plays === 'arrangement' || isNot(stem.plays)) cue = addStem(cue, cueStem(stem, stems))
   return { ...cue, initial: 'always' }
 }
 
@@ -270,9 +299,9 @@ function layersCue({ stems, areas, quantize, fade, bpm, beatsPerBar, bars }: Ben
   const mixOf = (plays: Plays) => Object.fromEntries(stems.filter((stem) => stem.plays === plays).map(({ id }) => [id, 1]))
   let cue = createCue({ id: 'bench', name: 'Bench', bpm, beatsPerBar, bars })
   for (const stem of stems) cue = addStem(cue, cueStem(stem, stems))
-  cue = { ...addState(cue, { id: 'always', name: 'Always', mix: { ...mixOf('always'), ...silenced(stems) } }), initial: 'always' }
+  cue = { ...addState(cue, { id: 'always', name: 'Always', mix: { ...mixOf('always'), ...elsewhere(stems), ...silenced(stems) } }), initial: 'always' }
   for (const area of areaList(areas)) {
-    cue = addState(cue, { id: areaId(area), name: `Area ${area}`, mix: mixOf(area) })
+    cue = addState(cue, { id: areaId(area), name: `Area ${area}`, mix: { ...mixOf(area), ...silentIn(area, stems) } })
     cue = addRule(cue, { on: 'enter', off: 'leave', target: area, state: areaId(area), quantize, fade })
   }
   return cue
@@ -315,7 +344,9 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
   const areas = cue.states.filter((state) => /^area-\d+$/.test(state.id)).length
   const placeOf = ({ id, section, arrangement }: Stem): Plays => {
     const state = cue.states.find(({ mix }) => Object.hasOwn(mix, id))
-    if (state?.mix[id] === 0) return 'never'
+    const silent = cue.states.find(({ mix }) => mix[id] === 0)
+    const away = areaList(areas).find((area) => areaId(area) === silent?.id)
+    if (silent) return away ? `not-${away}` : 'never'
     const place = mode === 'loops' ? section : state?.id
     return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? (arrangement ? 'never' : 'arrangement'))
   }

@@ -33,7 +33,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Arrange',
-    text: 'File > New arrangement (A) puts your stems together into one longer loop. Click the bars where each one plays. The list then shows them inside it. Set a stem to "in arrangement" to use it in several: it plays whenever one of them does. One set to an area waits for that area there too.',
+    text: 'File > New arrangement (A) puts your stems together into one longer loop. Click the bars where each one plays. The list then shows them inside it. Set a stem to "in arrangement" to use it in several: it plays whenever one of them does. One set to an area waits for that area there too, and "not in area 1" keeps it out while that is on.',
   },
   {
     title: 'Save it',

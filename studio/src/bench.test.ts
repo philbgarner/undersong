@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { addRule, DEFAULT_ECHO, DEFAULT_REVERB, parseProject, serializeProject, heardSounds, validateCue } from '../../src/index.ts'
 import { createArrangement, createPattern, setHeard } from '../../src/synth/index.ts'
 import { arrangementsWith, doubled, effectsOf, shareEffects, withLoopBars, withCopy, withoutStem } from './bench.ts'
-import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemTree, stemLabel, stemSource, withDurations, type Bench, type Plays } from './bench.ts'
+import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemTree, stemLabel, stemSource, withDurations, type Bench, type BenchStem, type Plays } from './bench.ts'
 
 it('makes a cue that can be played', () => {
   expect(validateCue(benchCue(EMPTY_BENCH))).toEqual([])
@@ -141,6 +141,26 @@ describe('arrangements', () => {
     }
     // Locked to its area, also in the arrangement of another.
     expect(heard('layers', '1', '5')).toEqual(['b'])
+  })
+
+  it('leave out a stem while its area is on, which by itself plays only where no arrangement has it', () => {
+    const song = { ...base, id: 'one', name: 'one', duration: 16, plays: '2' as const, arrangement: setHeard(setHeard(arrangement, { stem: 'a', volume: 1 }, 0, 7, true), { stem: 'b', volume: 1 }, 0, 7, true) }
+    for (const mode of ['layers', 'loops'] as const) {
+      const heard = (stems: BenchStem[], ...areas: string[]) => {
+        const project = parseProject(serializeProject(benchProject({ ...bench, mode, stems })))
+        const back = projectBench(project, new Map([['a', 8], ['b', 8]]))
+        expect(new Map(back.stems.map((stem) => [stem.id, stem]))).toEqual(new Map(stems.map((stem) => [stem.id, stem])))
+        return heardSounds(project.cues[0]!, areas.map((area) => ['enter', area] as const)).map(({ stem }) => stem).sort()
+      }
+      const [a, b] = [{ ...bench.stems[0]!, plays: 'not-1' as const }, { ...bench.stems[1]!, plays: 'arrangement' as const }]
+      const inside = [a, b, song]
+      expect([heard(inside), heard(inside, '1'), heard(inside, '2'), heard(inside, '1', '2')]).toEqual([[], [], ['a', 'b'], ['b']])
+      const loose = [a, { ...b, plays: '2' as const }]
+      expect([heard(loose), heard(loose, '1'), heard(loose, '2'), heard(loose, '1', '2')]).toEqual([['a'], [], ['a', 'b'], ['b']])
+      const whole = [{ ...a, plays: 'arrangement' as const }, b, { ...song, plays: 'not-1' as const }]
+      expect([heard(whole), heard(whole, '1'), heard(whole, '2')]).toEqual([['a', 'b'], [], ['a', 'b']])
+    }
+    expect(areasFor([{ plays: 'not-6' }], 4)).toBe(6)
   })
 
   it('open as before from a project that was saved when "never" still meant only in arrangements', () => {

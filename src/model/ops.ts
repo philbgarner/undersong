@@ -86,8 +86,11 @@ export function removeState(cue: Cue, id: string): Cue {
     ...(initial !== undefined && initial !== id ? { initial } : {}),
     stems: cue.stems.map((stem) => {
       const { arrangement } = stem
-      if (!arrangement?.tracks.some(({ states }) => states?.includes(id))) return stem
-      const tracks = arrangement.tracks.map((track) => (track.states ? { ...track, states: track.states.filter((state) => state !== id) } : track))
+      if (!arrangement?.tracks.some(({ states, except }) => states?.includes(id) || except?.includes(id))) return stem
+      const tracks = arrangement.tracks.map(({ states, except, ...track }) => {
+        const others = except?.filter((state) => state !== id) ?? []
+        return { ...track, ...(states ? { states: states.filter((state) => state !== id) } : {}), ...(others.length > 0 ? { except: others } : {}) }
+      })
       return { ...stem, arrangement: { ...arrangement, tracks } }
     }),
     states: cue.states.filter((state) => state.id !== id),

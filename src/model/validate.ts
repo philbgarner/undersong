@@ -49,7 +49,7 @@ export function validateCue(cue: Cue): string[] {
     check(stem.bars === undefined || (isCount(stem.bars) && !stem.arrangement), `The loop of stem "${stem.name}" must be a whole number of bars from 1`)
     if (!stem.arrangement) continue
     for (const problem of validateArrangement(stem.arrangement, playable)) check(false, `${stem.name}: ${problem}`)
-    for (const state of stem.arrangement.tracks.flatMap((track) => track.states ?? [])) {
+    for (const state of stem.arrangement.tracks.flatMap(({ states: only = [], except = [] }) => [...only, ...except])) {
       check(states.has(state), `Stem "${stem.name}" uses the state "${state}", which doesn't exist`)
     }
   }

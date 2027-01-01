@@ -13,7 +13,7 @@ import { OnOver } from './Overlay.tsx'
 import { MetalDefs } from './hardware.tsx'
 import { LengthDialog } from './LengthDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
-import { areaList, areasFor, MODE_FADE, arrangementsWith, doubled, hasEffects, isInArea, isMade, stemLabel, stemSource, stemTree, withEffects, type Bench, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, arrangementsWith, doubled, hasEffects, isInArea, isMade, playsLabel, stemLabel, stemSource, stemTree, withEffects, type Bench, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { usePlayKeys } from './keys.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
@@ -27,11 +27,10 @@ import { useTour } from './useTour.ts'
 import { LOOP_VOLUME, METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
 
 const playsItems = (areas: number): ListItem[] => [
-  { id: 'always', label: 'always' },
-  { id: 'never', label: 'never' },
-  { id: 'arrangement', label: 'in arrangement' },
-  ...areaList(areas).map((area) => ({ id: area, label: `in area ${area}` })),
-]
+  ...(['always', 'never', 'arrangement'] as const),
+  ...areaList(areas),
+  ...areaList(areas).map((area) => `not-${area}` as const),
+].map((plays) => ({ id: plays, label: playsLabel(plays) }))
 /** The most rows of area buttons shown at once, where the panel doesn't scroll as a whole. */
 const AREA_ROWS = 3
 const REPLACE = [

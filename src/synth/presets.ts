@@ -39,8 +39,8 @@ const WARM_KIT: readonly Drum[] = [
   { name: 'Kick', pitch: 31, instrument: hit({ decay: 0.42, drop: 30, dropTime: 0.07, cutoff: 3000, volume: 0.75 }), echo: 1, reverb: 1 },
   { name: 'Snare', pitch: 54, instrument: hit({ wave: 'triangle', noise: 0.65, decay: 0.24, drop: 7, dropTime: 0.04, cutoff: 8500, lowCut: 180, volume: 1 }), echo: 1, reverb: 1 },
   { name: 'Rim', pitch: 79, instrument: hit({ wave: 'triangle', metal: 0.4, noise: 0.15, decay: 0.05, cutoff: 6000, lowCut: 300, volume: 0.7 }), echo: 1, reverb: 1 },
-  { name: 'Hat', pitch: 90, instrument: hit({ wave: 'square', noise: 0.92, metal: 0.6, decay: 0.055, cutoff: 15_000, lowCut: 6000, volume: 0.55 }), echo: 1, reverb: 1 },
-  { name: 'Open hat', pitch: 90, instrument: hit({ wave: 'square', noise: 0.92, metal: 0.6, decay: 0.32, cutoff: 14_000, lowCut: 6000, volume: 0.45 }), echo: 1, reverb: 1 },
+  { name: 'Hat', pitch: 90, instrument: hit({ wave: 'square', noise: 0.92, metal: 0.6, decay: 0.08, cutoff: 15_000, lowCut: 3000, volume: 0.85 }), echo: 1, reverb: 1 },
+  { name: 'Open hat', pitch: 90, instrument: hit({ wave: 'square', noise: 0.92, metal: 0.6, decay: 0.32, cutoff: 14_000, lowCut: 3000, volume: 0.65 }), echo: 1, reverb: 1 },
   { name: 'Low tom', pitch: 43, instrument: hit({ decay: 0.4, drop: 9, dropTime: 0.1, noise: 0.04, cutoff: 2500, volume: 0.6 }), echo: 1, reverb: 1 },
   { name: 'High tom', pitch: 50, instrument: hit({ decay: 0.32, drop: 9, dropTime: 0.09, noise: 0.04, cutoff: 3000, volume: 0.55 }), echo: 1, reverb: 1 },
 ]
