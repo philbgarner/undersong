@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { CellPainter, ListItem, UiNode } from 'atomic-tui'
+import type { CellPainter, ListItem, RichText, UiNode } from 'atomic-tui'
 import {
   Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
@@ -44,11 +44,15 @@ const REMOVE = [
 ]
 const CREDITS_HINT = 'Music by ...'
 const CLOSE = [{ id: 'close', label: 'Close' }]
-const ABOUT = `undersong studio
+const linkTo = (href: string) => ({ text: href, href })
+const ABOUT: RichText = [`undersong studio
 
 Adaptive music for web games. MIT licence.
 
-Font: IBM VGA 9x16 from the Ultimate Oldschool PC Font Pack by VileR (int10h.org), CC BY-SA 4.0.`
+Created by GiriuDvasios (`, linkTo('https://www.youtube.com/@DRVRNOID'), `)
+and philbgarner (`, linkTo('https://github.com/philbgarner/'), `)
+
+Font: IBM VGA 9x16 from the Ultimate Oldschool PC Font Pack by VileR (int10h.org), CC BY-SA 4.0.`]
 const TIMING_HELP = `BPM: how fast the music is, in beats per minute. Tap your foot to it and count for a minute.
 
 Beats per bar: how many beats until it feels like starting over. Nearly always 4; a waltz has 3.
