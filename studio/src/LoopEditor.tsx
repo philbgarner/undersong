@@ -4,9 +4,9 @@ import type { ListItem } from 'atomic-tui'
 import {
   Button, Checkbox, Dropdown, Label, RadioGroup, Row, Spacer, Tab, Tabs, TextField, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
-import type { Filters } from '../../src/index.ts'
+import { FILTER_HERTZ, type Filters } from '../../src/index.ts'
 import {
-  changeInstrument, chordAt, chordName, copyNotes, copySelected, isInScale, moveNotes, noteAt, notesInBox, NOTE_EFFECT_KINDS, NOTE_EFFECTS, NOTE_NAMES, pasteNotes, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, placeClip, PRESETS, putNote, removeNote, removeNotes, resizeNotes, setBars, setDrumSend,
+  changeInstrument, chordAt, chordName, copyNotes, copySelected, isInScale, moveNotes, noteAt, notesInBox, NOTE_EFFECT_KINDS, NOTE_EFFECTS, NOTE_NAMES, pasteNotes, PATTERN_BARS_MAX, patternSteps, PITCH_MAX, pitchName, placeClip, PRESETS, putNote, removeNote, removeNotes, resetEffects, resetInstrument, resizeNotes, setBars, setDrumSend,
   setKey, setNoteEffect, setStepsPerBeat, STEPS_PER_BEAT, stepsBetween, withPreset, type Clip, type ClipPlace, type Instrument, type Note, type NoteEffectKind, type NoteSpot, type Pattern, type ScaleId, type Tone,
 } from '../../src/synth/index.ts'
 import { Panel } from './frames.ts'
@@ -106,6 +106,9 @@ interface Drag {
 type Hold =
   | { kind: 'move' | 'length'; base: Pattern; spots: readonly NoteSpot[]; on: NoteSpot; from: GridSpot; at: GridSpot; group: string }
   | { kind: 'box'; from: GridSpot; at: GridSpot; kept: readonly NoteSpot[] }
+
+/** Null: it is at its default already. */
+type ResetAction = (() => void) | null
 
 const pianoName = (key: PianoKey, start: number, drums: number | null, nameOf: (pitch: number) => string) => {
   const pitch = keyPitch(key, start, drums)
@@ -600,6 +603,21 @@ export function LoopEditor(props: LoopEditorProps) {
   const setSound = (part: Partial<Instrument>, group: string) => change(changeInstrument(pattern, part, drum), `${group}-${drum}`)
 
   const inside = cols - 4
+  /** Of a kit, one drum or all of them. An instrument has nothing but itself, so one button does. */
+  const resetButtons = (one: ResetAction, all: ResetAction) => (
+    <>
+      {isDrums && <Button disabled={one === null} onClick={() => one?.()}>{compact ? 'Reset' : 'Reset to default'}</Button>}
+      <Button disabled={all === null} onClick={() => all?.()}>{isDrums ? (compact ? 'Reset all' : 'Reset all to default') : compact ? 'Reset' : 'Reset to default'}</Button>
+    </>
+  )
+  const resetTo = (next: Pattern): ResetAction => (next === pattern ? null : () => change(next))
+  // The cuts are the stem's, not the pattern's.
+  const hasCuts = (stem.lowCut ?? FILTER_HERTZ.min) > FILTER_HERTZ.min || (stem.highCut ?? FILTER_HERTZ.max) < FILTER_HERTZ.max
+  const plainEffects = resetEffects(pattern)
+  const resetAllEffects: ResetAction = plainEffects === pattern && !hasCuts ? null : () => {
+    change(plainEffects)
+    if (hasCuts) props.onCuts({ lowCut: FILTER_HERTZ.min, highCut: FILTER_HERTZ.max })
+  }
   const preset = presetInstrument(pattern, drum)
   const setShape = (shape: Envelope) => {
     if (!instrument) return
@@ -748,6 +766,7 @@ export function LoopEditor(props: LoopEditorProps) {
               {drumPicker}
               {!isDrums && <Button onClick={() => setCutting(`tone-${drags.current++}`)}>{compact ? 'Own...' : 'Own sound...'}</Button>}
               <Spacer />
+              {resetButtons(resetTo(resetInstrument(pattern, drum)), resetTo(resetInstrument(pattern)))}
               {!compact && <SaveButton disabled={loading} saving={props.saving} />}
             </Row>
             {instrument && (
@@ -759,8 +778,13 @@ export function LoopEditor(props: LoopEditorProps) {
             )}
           </Tab>
           <Tab id="effects" label=" Effects ">
+            <Row gap={1}>
+              <Spacer />
+              {resetButtons(resetTo(resetEffects(pattern, drum)), resetAllEffects)}
+              {!compact && <SaveButton disabled={loading} saving={props.saving} />}
+            </Row>
             <EffectControls
-              echo={pattern.echo} reverb={pattern.reverb} cuts={stem} room={inside} rows={tabRows - TAB_HEAD + 1}
+              echo={pattern.echo} reverb={pattern.reverb} cuts={stem} room={inside} rows={tabRows - TAB_HEAD}
               kit={isDrums ? { pattern, drum, onDrum: setDrum, onSend: (kind, amount) => change(setDrumSend(pattern, drum, { [kind]: amount }), `send-${kind}-${drum}`) } : undefined}
               onEcho={(echo, setting) => change({ ...pattern, echo }, `echo-${setting}`)} onReverb={(reverb, setting) => change({ ...pattern, reverb }, `reverb-${setting}`)}
               onCuts={props.onCuts} onShare={props.onShare}

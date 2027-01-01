@@ -116,6 +116,7 @@ const file = await encodeLoop(sound, 4 * OPUS_RATE)                          // 
 - `setKey` takes one of the `SCALES`, from pentatonic to whole tone.
 - A pattern has an `echo` and a `reverb` like a stem, but they are in its sound. In a kit, `setDrumSend` sets
   how much of one drum goes into each, from 0 to 1, and leaves the others as they sound.
+- `resetInstrument` and `resetEffects` go back to what the preset has, for one drum of a kit or for everything.
 - `setNoteEffect` gives one note what trackers have: a slide, arpeggio, vibrato, retrigger, volume slide, note cut or note delay.
   `NOTE_EFFECTS` has the limits of each.
 - `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.

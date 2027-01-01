@@ -81,6 +81,53 @@ export function setDrumSend(pattern: Pattern, drum: number, change: Partial<Pick
   return own.drums ? { ...own, drums: own.drums.map((one, i) => (i === drum ? { ...one, ...change } : one)) } : pattern
 }
 
+const soundOf = ({ preset }: Pattern) => PRESETS.find(({ id }) => id === preset)?.sound
+/** What was there, if that is the same: a UI can see by it that there is nothing to do. */
+const orSame = <T extends object>(before: T, after: T): T => {
+  const [old, now] = [new Map(Object.entries(before)), Object.entries(after)]
+  return now.length === old.size && now.every(([key, value]) => Object.is(old.get(key), value)) ? before : after
+}
+const orSameList = <T>(before: readonly T[], after: readonly T[]) => (after.every((one, i) => one === before[i]) ? before : after)
+
+/**
+ * The instrument as its preset has it, or those of a kit: of one drum, or without `drum` of all of them. A tone of one's own is
+ * kept to go back to. The same pattern if there is nothing to reset.
+ */
+export function resetInstrument(pattern: Pattern, drum?: number): Pattern {
+  const sound = soundOf(pattern)
+  const reset = (now: Instrument, first: Instrument | undefined): Instrument =>
+    first ? orSame(now, { ...first, ...(now.tone ? { tone: now.tone } : {}) }) : now
+  const { drums, instrument } = pattern
+  if (drums) {
+    const next = drums.map((one, i) => (drum === undefined || i === drum ? orSame(one, { ...one, instrument: reset(one.instrument, sound?.drums?.[i]?.instrument) }) : one))
+    return orSame(pattern, { ...pattern, drums: orSameList(drums, next) })
+  }
+  return instrument ? orSame(pattern, { ...pattern, instrument: reset(instrument, sound?.instrument) }) : pattern
+}
+
+/**
+ * The echo and reverb as the preset has them. With `drum` only how much of that drum of a kit goes into them, and the others
+ * sound as before. The same pattern if there is nothing to reset.
+ */
+export function resetEffects(pattern: Pattern, drum?: number): Pattern {
+  const sound = soundOf(pattern)
+  if (!sound) return pattern
+  const resetSend = (one: Drum, i: number): Drum => {
+    const first = sound.drums?.[i]
+    return first && (drum === undefined || i === drum) ? orSame(one, { ...one, echo: first.echo, reverb: first.reverb }) : one
+  }
+  if (drum === undefined) {
+    const { drums, echo, reverb } = pattern
+    return orSame(pattern, {
+      ...pattern, echo: orSame(echo, sound.echo), reverb: orSame(reverb, sound.reverb), ...(drums ? { drums: orSameList(drums, drums.map(resetSend)) } : {}),
+    })
+  }
+  const own = withOwnSends(pattern)
+  if (!own.drums) return pattern
+  const drums = orSameList(own.drums, own.drums.map(resetSend))
+  return drums === own.drums ? pattern : { ...own, drums }
+}
+
 /** Whether anything goes into the echo or the reverb of a pattern. */
 export const hasSend = (pattern: Pattern, kind: 'echo' | 'reverb'): boolean =>
   pattern[kind].amount > 0 && (pattern.drums?.some((drum) => drum[kind] > 0) ?? true)

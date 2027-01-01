@@ -6,7 +6,7 @@ import {
   chordAt, chordName, cutTone, fillChords, progressionsFor, setChord, startChords, toneWave, writeChords,
   createPattern, isInScale, noteAt, patternSeconds, pitchName, PRESETS, putNote, removeNote, renderNote, renderPattern, setBars, setKey,
   NOTE_EFFECT_KINDS, NOTE_EFFECTS, renderPatternNote, setNoteEffect, setStepsPerBeat, validatePattern, withPreset, type Note, type NoteEffect,
-  type NoteEffectKind, type Pattern, renderRounds, renderWithTail, setDrumSend, wavFile, hasSend, withOwnSends,
+  changeInstrument, type NoteEffectKind, type Pattern, renderRounds, renderWithTail, resetEffects, resetInstrument, setDrumSend, wavFile, hasSend, withOwnSends,
 } from './index.ts'
 
 const RATE = 48000
@@ -99,6 +99,44 @@ it('takes another preset, but no drums for an instrument', () => {
   const pattern = putNote(createPattern(preset('pluck')), note(0, 60))
   expect(withPreset(pattern, preset('bell'))).toMatchObject({ preset: 'bell', notes: pattern.notes })
   expect(() => withPreset(pattern, preset('drums'))).toThrow()
+})
+
+describe('going back to the preset', () => {
+  const kit = putNote(createPattern(preset('drums')), note(0, 1))
+  const plain = putNote(createPattern(preset('pluck')), note(0, 60))
+
+  it('resets an instrument, and keeps its notes, its effects and its own tone', () => {
+    const tone = { name: 'x', cycles: 1, data: '' }
+    const echo = { ...plain.echo, amount: 0.9 }
+    const changed = { ...changeInstrument(plain, { cutoff: 99, wave: 'own', tone }), echo }
+    expect(resetInstrument(changed)).toEqual({ ...plain, echo, instrument: { ...plain.instrument, tone } })
+  })
+
+  it('resets the sound of one drum or of all', () => {
+    const changed = changeInstrument(changeInstrument(kit, { decay: 1 }, 0), { decay: 1 }, 2)
+    expect(resetInstrument(changed, 0)).toEqual(changeInstrument(kit, { decay: 1 }, 2))
+    expect(resetInstrument(changed)).toEqual(kit)
+  })
+
+  it('resets the effects, of one drum only its amounts', () => {
+    const sent = setDrumSend(setDrumSend(kit, 0, { echo: 1 }), 2, { reverb: 1 })
+    const changed = { ...sent, echo: { ...sent.echo, repeat: 0.1 }, reverb: { ...sent.reverb, seconds: 5 } }
+    expect(resetEffects(changed, 0)).toEqual(setDrumSend(changed, 0, { echo: 0 }))
+    expect(resetEffects(changed)).toEqual(kit)
+    expect(resetEffects({ ...plain, reverb: { ...plain.reverb, amount: 1 } })).toEqual(plain)
+  })
+
+  it('gives the same pattern when there is nothing to reset', () => {
+    for (const pattern of [kit, plain, parseProject(serializeProject({ assets: [{ id: 'a', file: 'a.ogg', pattern: kit }], cues: [] })).assets[0]!.pattern!]) {
+      expect(resetInstrument(pattern)).toBe(pattern)
+      expect(resetEffects(pattern)).toBe(pattern)
+    }
+    expect(resetInstrument(changeInstrument(kit, { decay: 1 }, 0), 1)).toEqual(changeInstrument(kit, { decay: 1 }, 0))
+    expect(resetEffects(kit, 1)).toBe(kit)
+    const unknown = { ...changeInstrument(plain, { decay: 1 }), preset: 'gone' }
+    expect(resetInstrument(unknown)).toBe(unknown)
+    expect(resetEffects(unknown)).toBe(unknown)
+  })
 })
 
 it('names what is wrong', () => {
