@@ -41,6 +41,11 @@ export interface Stem {
    * that was played just before. Left out: worked out from the length, as fitLength does.
    */
   bars?: number
+  /**
+   * Where its loop begins in the audio, in seconds, for one that is cut out of a longer recording. It needs `bars`. What the audio has
+   * after them belongs to the recording, so it is no tail. Several stems can play parts of one asset.
+   */
+  from?: number
   /** The stems it plays, instead of audio of its own. Its volume, filters and effects work on all of them. */
   arrangement?: Arrangement
   /** Its volume whenever it is heard, on top of what the state asks for. 1 is as recorded. */

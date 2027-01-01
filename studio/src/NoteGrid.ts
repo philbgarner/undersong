@@ -57,6 +57,8 @@ export interface NoteGridProps {
   tipOf?(note: Note): readonly string[]
   /** Up is above 0. */
   onScroll?(rows: number): void
+  /** To the right is above 0. */
+  onScrollAcross?(cols: number): void
   /** Longer or shorter, by keyboard. */
   onStretch?(spot: GridSpot, by: number): void
 }
@@ -287,6 +289,12 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   },
 
   onWheel(c, event) {
+    const across = event.cols || (event.shift ? event.rows : 0)
+    if (across !== 0 && c.props.onScrollAcross) {
+      setTip(c, null)
+      c.props.onScrollAcross(Math.sign(across))
+      return true
+    }
     if (event.rows === 0 || !c.props.onScroll) return false
     setTip(c, null)
     c.props.onScroll(-event.rows)

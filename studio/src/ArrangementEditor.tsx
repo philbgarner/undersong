@@ -1,12 +1,12 @@
 // The screen where stems are put together into one loop: a row for each stem, a column for each bar.
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef } from 'react'
 import type { ListItem } from 'atomic-tui'
 import { Button, Column, Dropdown, Label, Row, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
 import {
   ARRANGEMENT_BARS_MAX, isHeard, setArrangementBars, setHeard, setTrackVolume, usedStems, type Arrangement,
 } from '../../src/synth/index.ts'
 import { Panel } from './frames.ts'
-import { isInArea, isOutOfArea, playsLabel, stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
+import { assetOf, cutsFrom, isCut, isInArea, isOutOfArea, playsLabel, stemLabel, stemSource, type Bench, type BenchStem } from './bench.ts'
 import { usePlayKeys } from './keys.ts'
 import { NoteGrid, type GridRow, type GridSpot } from './NoteGrid.ts'
 import { SaveButton, type Saving } from './SaveButton.tsx'
@@ -15,6 +15,7 @@ import { BeforeTurn, Fader } from './Turnable.tsx'
 import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
 import type { Transport } from './useBench.ts'
 import { useHistory } from './useHistory.ts'
+import { useSpan } from './useSpan.ts'
 
 const BARS = [1, 2, 4, 8, 12, 16, 24, 32, 48, ARRANGEMENT_BARS_MAX]
 /** Bars are shown in groups of this many, as most music is. */
@@ -50,22 +51,23 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
   const { cols } = useGrid()
   const compact = cols < ROOMY_COLS
   const { change, undo, split, canUndo } = useHistory(arrangement, props.onChange)
-  const [page, setPage] = useState(0)
   const drag = useRef<Drag | null>(null)
   const drags = useRef(0)
   useShortcut('Ctrl+Z', undo, { enabled: canUndo })
   usePlayKeys(props.onPlay)
 
-  const stems = useMemo(() => bench.stems.filter((one) => !one.arrangement), [bench.stems])
+  // A recording that loops are cut out of is only what those are made of, so it would be in the way.
+  const stems = useMemo(() => {
+    const isOnlySource = (one: BenchStem) => one.plays === 'never' && !isCut(one) && cutsFrom(bench, assetOf(one)).length > 0 && !usedStems(arrangement).includes(one.id)
+    return bench.stems.filter((one) => !one.arrangement && !isOnlySource(one))
+  }, [bench, arrangement])
   const labelCols = compact ? 13 : 22
   const sliderCols = compact ? 14 : 22
   const room = cols - labelCols - sliderCols - 16
   const cell = Math.max(CELL.min, Math.min(CELL.max, Math.floor(room / bars)))
   const perPage = Math.min(bars, Math.max(GROUP, Math.floor(room / cell / GROUP) * GROUP))
-  const pages = Math.ceil(bars / perPage)
-  const shownPage = Math.min(page, pages - 1)
-  const from = shownPage * perPage
-  const to = Math.min(bars, from + perPage)
+  const span = useSpan(bars, perPage, 1)
+  const { from, to } = span
 
   const rows = useMemo<GridRow[]>(() => stems.map((one, pitch) => ({ pitch, label: stemLabel(one), isRoot: false })), [stems])
   const blocks = useMemo(
@@ -117,8 +119,8 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
         </Row>
       </Panel>
       <Timeline
-        title={compact ? 'Stems' : 'Stems and bars'} left={labelCols} from={from} to={to} cell={cell} beatsPerBar={bench.beatsPerBar}
-        stepsPerBeat={1 / bench.beatsPerBar} total={bars} playing={playing} {...props.transport} onShow={(at) => setPage(Math.floor(at / perPage))} isHeld={() => drag.current !== null}
+        title={compact ? 'Stems' : 'Stems and bars'} left={labelCols} span={span} cell={cell} beatsPerBar={bench.beatsPerBar}
+        stepsPerBeat={1 / bench.beatsPerBar} playing={playing} {...props.transport} isHeld={() => drag.current !== null}
       >
         <Row>
           <Label width={labelCols}>Bar</Label>
@@ -127,7 +129,7 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
         <Row gap={1}>
           <NoteGrid
             rows={rows} notes={blocks} from={from} to={to} cell={cell} stepsPerBeat={1} stepsPerBar={GROUP} labelCols={labelCols} isDrums
-            onPress={press} onDrag={move} onRelease={() => (drag.current = null)}
+            onPress={press} onDrag={move} onRelease={() => (drag.current = null)} onScrollAcross={(by) => span.scrollTo(from + by)}
           />
           <Column>
             {stems.map((one) => {
@@ -148,9 +150,9 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
       </Timeline>
       <Below>
         <Row gap={1}>
-          <Button disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)}> ◄ </Button>
+          <Button disabled={!span.canBack} onClick={span.back}> ◄ </Button>
           <Label>{`bars ${from + 1}-${to} of ${bars}`}</Label>
-          <Button disabled={shownPage >= pages - 1} onClick={() => setPage(shownPage + 1)}> ► </Button>
+          <Button disabled={!span.canForward} onClick={span.forward}> ► </Button>
           <Button disabled={!canUndo} onClick={undo}> Undo </Button>
           <Button disabled={isEmpty} onClick={() => change({ ...arrangement, tracks: arrangement.tracks.map((track) => ({ ...track, bars: [] })) })}> Clear </Button>
           {compact && <SaveButton disabled={loading || isEmpty} saving={props.saving} />}

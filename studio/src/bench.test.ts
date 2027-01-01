@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addRule, DEFAULT_ECHO, DEFAULT_REVERB, parseProject, serializeProject, heardSounds, validateCue } from '../../src/index.ts'
 import { createArrangement, createPattern, PRESETS, setHeard } from '../../src/synth/index.ts'
-import { arrangementsWith, doubled, effectsOf, shareEffects, withLoopBars, withCopy, withoutStem } from './bench.ts'
+import { arrangementsWith, assetOf, cuttingBench, cutsFrom, doubled, effectsOf, shareEffects, withLoopBars, withCopy, withCut, withoutStem } from './bench.ts'
 import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemTree, stemLabel, stemSource, withDurations, type Bench, type BenchStem, type Plays } from './bench.ts'
 
 it('makes a cue that can be played', () => {
@@ -195,8 +195,8 @@ it('copies a stem right below it, with a name of its own', () => {
   const all = withCopy(withCopy(once, 'bass-2', 'bass-3'), 'hum', 'hum-2')
   expect(all.stems.map(({ name }) => name)).toEqual(['Bass', 'Bass 2', 'Bass 3', 'hum.ogg', 'hum 2'])
   expect(all.stems[1]).toEqual({ ...bass, id: 'bass-2', name: 'Bass 2' })
-  // Two stems with one file are saved as two files.
-  expect(benchProject(all).assets.map(({ file }) => file).slice(3)).toEqual(['hum.ogg', 'hum-2.ogg'])
+  // The audio of both is one file.
+  expect(benchProject(all).assets.map(({ file }) => file).slice(3)).toEqual(['hum.ogg'])
 })
 
 it('saves the filters of a stem, and only those that take something away', () => {
@@ -227,4 +227,41 @@ it('keeps where the loop of a file ends, and of a loop made here always says so'
   expect(project.cues[0]!.stems.map(({ bars }) => bars)).toEqual([4, 2])
   expect(projectBench(project, new Map([['a', 13], ['b', 5]])).stems.map(({ bars }) => bars)).toEqual([4, undefined])
   expect(benchProject(withLoopBars(bench, 'a', undefined)).cues[0]!.stems[0]).not.toHaveProperty('bars')
+})
+
+describe('loops that are cut out of a file', () => {
+  const song: BenchStem = { id: 'song', name: 'My song', file: 'song.ogg', duration: 100, volume: 1, plays: 'always', echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB }
+  const one = withCut({ ...EMPTY_BENCH, stems: [song, { ...song, id: 'other', file: 'other.ogg', name: 'other' }] }, 'song', { id: 'a', from: 10.5, bars: 2 })
+  const two = withCut(one, 'song', { id: 'b', from: 4, bars: 8 })
+
+  it('share its audio, and wait for an arrangement', () => {
+    expect(two.stems.map(({ id, name, plays }) => [id, name, plays])).toEqual([
+      ['song', 'My song', 'never'], ['a', 'song loop 1', 'arrangement'], ['b', 'song loop 2', 'arrangement'], ['other', 'other', 'always'],
+    ])
+    expect(two.stems.map(({ duration }) => duration)).toEqual([100, 4, 16, 100])
+    expect(two.bars).toBe(8)
+    expect(cutsFrom(two, 'song').map(({ id }) => id)).toEqual(['b', 'a'])
+  })
+  it('are saved with the file once, also when that is no stem any more', () => {
+    for (const bench of [two, withoutStem(two, 'song')]) {
+      const project = parseProject(serializeProject(benchProject(bench)))
+      expect(project.assets).toEqual([{ id: 'song', file: 'song.ogg' }, { id: 'other', file: 'other.ogg' }])
+      expect(projectBench(project, new Map([['song', 100], ['other', 100]]))).toEqual(bench)
+    }
+  })
+  it('leave a file alone that an arrangement plays', () => {
+    const arrangement = setHeard(createArrangement(4), { stem: 'song', volume: 1 }, 0, 0, true)
+    const bench = { ...EMPTY_BENCH, stems: [song, { ...song, id: 'mix', name: 'Mix', arrangement }] }
+    expect(withCut(bench, 'song', { id: 'a', from: 0, bars: 1 }).stems[0]!.plays).toBe('always')
+  })
+  it('can be copied, and keep their part of the file', () => {
+    expect(withCopy(two, 'a', 'c').stems[2]).toMatchObject({ id: 'c', name: 'song loop 3', asset: 'song', from: 10.5, bars: 2 })
+    expect(assetOf(song)).toBe('song')
+  })
+  it('are made while only the file is heard', () => {
+    const cue = benchCue(cuttingBench(two, 'song', 0.25, 50))
+    expect(validateCue(cue)).toEqual([])
+    expect(cue.bars).toBe(50)
+    expect(heardSounds(cue)).toEqual([expect.objectContaining({ assetId: 'song', volume: 1 })])
+  })
 })

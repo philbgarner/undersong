@@ -78,6 +78,7 @@ export function playedStems({ stems }: Cue): PlayedStem[] {
         id: `${stem.id}\n${id}`,
         assetId: source.assetId,
         ...(source.bars === undefined ? {} : { bars: source.bars }),
+        ...(source.from === undefined ? {} : { from: source.from }),
         volume: stem.volume * volume,
         ...cutsOf(source, stem),
         echoes: together([source.echo, echo]),

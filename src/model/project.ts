@@ -159,6 +159,7 @@ const readStem = (from: Fields, where: string): Stem => ({
   name: text(from, 'name', where),
   ...optional(from, 'assetId', where, text),
   ...optional(from, 'bars', where, number),
+  ...optional(from, 'from', where, number),
   ...optional(from, 'arrangement', where, readArrangement),
   volume: number(from, 'volume', where),
   ...optional(from, 'section', where, text),

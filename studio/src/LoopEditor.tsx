@@ -22,9 +22,10 @@ import { SaveButton, type Saving } from './SaveButton.tsx'
 import { percent, presetInstrument, SOFT, type Envelope } from './sound.ts'
 import { SynthPanel, synthRows } from './SynthPanel.tsx'
 import { ToneDialog, type Source, type SourceChoice } from './ToneDialog.tsx'
-import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
+import { Below, SCROLL_ROWS, Timeline, TIMELINE_HINT } from './Timeline.tsx'
 import { setClick, useStep, type Transport } from './useBench.ts'
 import { useRecorder } from './useRecorder.ts'
+import { useSpan } from './useSpan.ts'
 import { useHistory } from './useHistory.ts'
 import { useStored } from './useStored.ts'
 import { BeforeTurn, Fader, KNOB_ROWS } from './Turnable.tsx'
@@ -168,7 +169,6 @@ export function LoopEditor(props: LoopEditorProps) {
   const [tool, setTool] = useState<'pencil' | 'arrow'>('pencil')
   const [picked, setPicked] = useState<readonly NoteSpot[]>([])
   const [hold, setHold] = useState<Hold | null>(null)
-  const [page, setPage] = useState(0)
   const [drum, setDrum] = useState(0)
   /** The dialog for a tone is open. What it changes goes by this name, to be taken back as one. */
   const [cutting, setCutting] = useState<string | null>(props.startWithTone ? 'tone' : null)
@@ -199,10 +199,11 @@ export function LoopEditor(props: LoopEditorProps) {
   const fitting = Math.floor(room / 2 / stepsPerBeat)
   const beats = fitting >= beatsPerBar ? Math.floor(fitting / beatsPerBar) * beatsPerBar : Math.max(1, Math.min(beatsPerBar, Math.floor(room / stepsPerBeat)))
   const perPage = Math.min(total, beats * stepsPerBeat)
-  const pages = Math.ceil(total / perPage)
-  const shownPage = Math.min(page, pages - 1)
-  const from = shownPage * perPage
-  const to = Math.min(total, from + perPage)
+  const snap = beats % beatsPerBar === 0 ? perBar : stepsPerBeat
+  const span = useSpan(total, perPage, snap)
+  const { from, to } = span
+  /** Everything around the notes but the tabs, with the scrollbar where there is one. */
+  const around = AROUND + (perPage < total ? SCROLL_ROWS : 0)
   const cell = clamp(Math.floor(room / perPage), 1, CELL_MAX)
 
   const [clicks, setClicks] = useStored('click', ['on', 'off'], 'on')
@@ -231,7 +232,7 @@ export function LoopEditor(props: LoopEditorProps) {
   const rows = useMemo(() => rowsOf(pattern, all, isPasting && clip ? clip.notes : recorder.notes), [pattern, all, isPasting, clip, recorder.notes])
   const wide = cols >= WIDE_COLS
   const compact = cols < 100 || screenRows < 30
-  const height = Math.min(rows.length, Math.max(ROWS_MAX, drums?.length ?? 0), Math.max(isDrums ? rows.length : 8, screenRows - AROUND - TAB_ROWS - (mode === 'chords' ? 5 : 0)))
+  const height = Math.min(rows.length, Math.max(ROWS_MAX, drums?.length ?? 0), Math.max(isDrums ? rows.length : 8, screenRows - around - TAB_ROWS - (mode === 'chords' ? 5 : 0)))
   const lowest = isDrums ? 0 : clamp(rows.findIndex(({ pitch }) => pitch >= low), 0, rows.length - height)
   const shown = useMemo(() => rows.slice(lowest, lowest + height).reverse(), [rows, lowest, height])
   const scroll = (by: number) => {
@@ -297,7 +298,7 @@ export function LoopEditor(props: LoopEditorProps) {
     const next = moveNotes(pattern, chosen, { steps, up, exact: all }, bench)
     change(next.pattern, 'nudge')
     setPicked(next.spots)
-    if (steps && next.spots[0]) setPage(Math.floor(Math.min(...next.spots.map((spot) => spot.step)) / perPage))
+    if (steps && next.spots[0]) span.show(Math.min(...next.spots.map((spot) => spot.step)))
   }
   const lengthen = (by: number) => change(resizeNotes(pattern, chosen, by, bench).pattern, 'lengthen')
   const removeChosen = () => change(removeNotes(pattern, chosen))
@@ -378,7 +379,7 @@ export function LoopEditor(props: LoopEditorProps) {
     drag.current = null
     setHold(null)
     setGhostAt({ ...place, step: there.from })
-    setPage(Math.floor(there.from / perPage))
+    span.show(there.from)
     const lowestNote = Math.min(...clip.notes.map(({ pitch }) => pitch))
     if (!isDrums && !shown.some(({ pitch }) => pitch === lowestNote)) setLow(lowestNote)
   }
@@ -401,7 +402,7 @@ export function LoopEditor(props: LoopEditorProps) {
     if (!ghost || !ghostAt) return
     const next = clamp(ghost.from + sideways, 0, total - (ghost.to - ghost.from))
     moveGhost({ ...ghostAt, step: next, up: ghostAt.up + (isDrums ? 0 : up) })
-    if (sideways) setPage(Math.floor(next / perPage))
+    if (sideways) span.show(next)
   }
   useShortcut('Ctrl+C', copy, { enabled: canCopy && !isPasting })
   useShortcut('Ctrl+V', paste, { enabled: canPaste && !isPasting })
@@ -647,7 +648,7 @@ export function LoopEditor(props: LoopEditorProps) {
     return `${isDrums ? 'Each key is a drum.' : 'Z and X go an octave down and up.'} Play along to rehearse. Record writes what you play into the loop.`
   }
   // What the notes leave free makes the knobs and the piano bigger.
-  const spare = screenRows - AROUND - TAB_ROWS - height - (mode === 'chords' ? 5 : 0)
+  const spare = screenRows - around - TAB_ROWS - height - (mode === 'chords' ? 5 : 0)
   const synthMost = TAB_HEAD + synthRows(inside, KNOB_ROWS.big)
   const tabRows = TAB_ROWS + clamp(spare, 0, synthMost - TAB_ROWS)
   const knobRows = tabRows === synthMost ? KNOB_ROWS.big : KNOB_ROWS.small
@@ -703,27 +704,27 @@ export function LoopEditor(props: LoopEditorProps) {
         <Panel title="Chords">
           <ChordBar
             pattern={pattern} grid={bench} from={from} to={to} cell={cell} playing={step} compact={compact}
-            onChange={change} onShow={(at) => setPage(Math.floor(at / perPage))}
+            onChange={change} onShow={span.show}
             onHear={(pitches, length) => pattern.instrument && onTry(pattern.instrument, pitches, secondsOf(length))}
           />
         </Panel>
       )}
       <Timeline
-        title={isDrums ? 'Hits' : 'Notes'} left={GRID_LABEL} from={from} to={to} cell={cell} beatsPerBar={beatsPerBar} stepsPerBeat={stepsPerBeat} total={total}
-        playing={playing} {...props.transport} onShow={(at) => setPage(Math.floor(at / perPage))} isHeld={() => drag.current !== null || hold !== null || isPasting}
+        title={isDrums ? 'Hits' : 'Notes'} left={GRID_LABEL} span={span} cell={cell} beatsPerBar={beatsPerBar} stepsPerBeat={stepsPerBeat}
+        playing={playing} {...props.transport} isHeld={() => drag.current !== null || hold !== null || isPasting}
       >
         <NoteGrid
           rows={shown} notes={seenNotes} from={from} to={to} cell={cell} stepsPerBeat={stepsPerBeat} stepsPerBar={perBar} isDrums={isDrums}
-          onPress={press} onDrag={move} onRelease={release} onScroll={scroll} onStretch={stretch}
+          onPress={press} onDrag={move} onRelease={release} onScroll={scroll} onScrollAcross={(by) => span.scrollTo(from + by * snap)} onStretch={stretch}
           ghost={ghost ?? undefined} chosen={chosen} box={box} onHover={holdGhostAt} tipOf={noteTip}
         />
       </Timeline>
       <Below>
         <Row gap={1}>
           {!compact && tools}
-          <Button disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)}> ◄ </Button>
+          <Button disabled={!span.canBack} onClick={span.back}> ◄ </Button>
           <Label>{where}</Label>
-          <Button disabled={shownPage >= pages - 1} onClick={() => setPage(shownPage + 1)}> ► </Button>
+          <Button disabled={!span.canForward} onClick={span.forward}> ► </Button>
           {!isDrums && <Button onClick={() => scroll(rows.filter(({ pitch }) => pitch < OCTAVE).length)}>{compact ? ' ▲ ' : ' ▲ Higher '}</Button>}
           {!isDrums && <Button onClick={() => scroll(-rows.filter(({ pitch }) => pitch < OCTAVE).length)}>{compact ? ' ▼ ' : ' ▼ Lower '}</Button>}
           <Button disabled={!canUndo} onClick={undo}> Undo </Button>

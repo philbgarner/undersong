@@ -2,7 +2,7 @@
 // is asked for. Arrangements: the engine plays them live, so they are mixed only for a file.
 import type { Engine, Stereo } from '../../src/index.ts'
 import { canEncodeOgg, encodeLoop, OPUS_RATE, patternSeconds, wavFile, type Arrangement, type Ingredient, type Pattern } from '../../src/synth/index.ts'
-import { isMade, type Bench, type BenchStem } from './bench.ts'
+import { assetOf, isMade, type Bench, type BenchStem } from './bench.ts'
 import { render, type Made } from './renderLoop.ts'
 
 interface Version {
@@ -66,8 +66,9 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
   }
 
   /** The sound of a stem for an arrangement. */
-  async function soundOf({ id, pattern, bars }: BenchStem): Promise<Pick<Ingredient, 'channels' | 'first' | 'bars'>> {
-    if (!pattern) return { channels: await decodeFile(id), ...(bars === undefined ? {} : { bars }) }
+  async function soundOf(stem: BenchStem): Promise<Pick<Ingredient, 'channels' | 'first' | 'bars' | 'from'>> {
+    const { id, pattern, bars, from } = stem
+    if (!pattern) return { channels: await decodeFile(assetOf(stem)), ...(bars === undefined ? {} : { bars }), ...(from === undefined ? {} : { from }) }
     const parts = ({ loop, first }: Made) => ({ channels: loop, ...(first ? { first } : {}) })
     await running.get(id)
     const known = sounds.get(id)
@@ -92,7 +93,7 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
       seconds: patternSeconds(arrangement, { bpm, beatsPerBar }),
       parts: [
         arrangement, bpm, beatsPerBar,
-        ...used.flatMap((stem) => [stem.id, stem.pattern, stem.echo, stem.reverb, stem.lowCut, stem.highCut, stem.bars]),
+        ...used.flatMap((stem) => [stem.id, stem.pattern, stem.echo, stem.reverb, stem.lowCut, stem.highCut, stem.bars, stem.from]),
       ],
       async make(tail = false) {
         const ingredients = await Promise.all(

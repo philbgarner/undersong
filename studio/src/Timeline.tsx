@@ -5,12 +5,16 @@ import { defineControl, withAlpha, type Color, type ControlView } from 'atomic-t
 import { Column, controlComponent, Label, Row, Stack } from 'atomic-tui/react'
 import type { BeatRange } from '../../src/index.ts'
 import { Panel } from './frames.ts'
+import { HorizontalScrollbar } from './Scrollbar.ts'
 import { oppositeOf, vignetteOf } from './shades.ts'
 import { playedBeats } from './useBench.ts'
+import type { Span } from './useSpan.ts'
 
 const SHADE = 0.3
 
 export const TIMELINE_HINT = 'Top edge: click to play from there, drag to mark a part that repeats.'
+/** The rows of its scrollbar. */
+export const SCROLL_ROWS = 1
 
 /** The columns that show steps, on one page of the grid. */
 interface Ruler {
@@ -30,6 +34,8 @@ interface MarksProps extends Ruler {
   range: { from: number; to: number } | null
   onPick(step: number): void
   onRange(from: number, to: number): void
+  /** What is marked when the mouse went over these steps. Left out: just those. */
+  snap?: ((range: { from: number; to: number }) => { from: number; to: number }) | undefined
   /** The mouse button went down on the ruler, or came up again. */
   onHold(held: boolean): void
 }
@@ -45,12 +51,13 @@ interface MarksStyle {
 type Marks = ControlView<MarksProps, MarksState, MarksStyle>
 
 /** The steps the mouse has gone over, or null for no more than a click. */
-function dragged({ props: { from, cell }, state: { drag } }: Marks): { from: number; to: number } | null {
+function dragged({ props: { from, cell, snap }, state: { drag } }: Marks): { from: number; to: number } | null {
   if (!drag) return null
   const [first, last] = [Math.min(drag.from, drag.to), Math.max(drag.from, drag.to)]
   // A hand that shakes a little still clicks.
   if (last - first < Math.min(2, cell)) return null
-  return { from: from + Math.floor(first / cell), to: from + Math.floor(last / cell) + 1 }
+  const range = { from: from + Math.floor(first / cell), to: from + Math.floor(last / cell) + 1 }
+  return snap ? snap(range) : range
 }
 
 const marks = defineControl<MarksProps, MarksState, MarksStyle>({
@@ -123,28 +130,27 @@ const marks = defineControl<MarksProps, MarksState, MarksStyle>({
 })
 const TimelineMarks = controlComponent(marks)
 
-interface TimelineProps extends Ruler {
+interface TimelineProps extends Pick<Ruler, 'left' | 'cell'>, Pick<MarksProps, 'snap'> {
   title: string
+  /** The part that is shown. Where that isn't all of it, there is a scrollbar. */
+  span: Span
   beatsPerBar: number
   /** Below 1 when a step is longer than a beat. */
   stepsPerBeat: number
-  /** The steps of the whole loop, of which this may be one page. */
-  total: number
   playing: boolean
   /** Where it plays from, in beats. */
   caret: number
   range: BeatRange | null
   onSeek(beat: number): void
   onRange(range: BeatRange): void
-  /** Turns to the page with this step, to go along with the playhead. */
-  onShow(step: number): void
   /** Whether something is being dragged in the grid, so that it has to stay where it is. */
   isHeld(): boolean
   children: ReactNode
 }
 
-export function Timeline({ title, beatsPerBar, stepsPerBeat, total, playing, caret, range, onSeek, onRange, onShow, isHeld, children, ...ruler }: TimelineProps) {
-  const { from, to, cell } = ruler
+export function Timeline({ title, beatsPerBar, stepsPerBeat, playing, caret, range, onSeek, onRange, isHeld, children, left, cell, span, snap }: TimelineProps) {
+  const { from, to } = span
+  const { total } = span.bar
   const [played, setPlayed] = useState<number | null>(null)
   const columnOf = (beats: number) => {
     const step = (beats * stepsPerBeat) % total
@@ -154,7 +160,7 @@ export function Timeline({ title, beatsPerBar, stepsPerBeat, total, playing, car
   const isRulerHeld = useRef(false)
   const wasPlaying = useRef(false)
   const turnTo = useEffectEvent((step: number) => {
-    if (!isRulerHeld.current && !isHeld()) onShow(step)
+    if (!isRulerHeld.current && !isHeld()) span.show(step)
   })
   useEffect(() => {
     if (!playing) {
@@ -178,17 +184,27 @@ export function Timeline({ title, beatsPerBar, stepsPerBeat, total, playing, car
     return () => cancelAnimationFrame(frame)
   }, [playing, beatsPerBar, stepsPerBeat, total, from, to, cell])
 
-  return (
+  const timeline = (
     <Stack width="fill">
       <Panel title={title} width="fill">{children}</Panel>
       <TimelineMarks
-        {...ruler} caret={playing ? played : columnOf(caret)}
+        left={left} from={from} to={to} cell={cell} snap={snap} caret={playing ? played : columnOf(caret)}
         range={range && { from: Math.round(range.from * stepsPerBeat), to: Math.round(range.to * stepsPerBeat) }}
         onHold={(held) => (isRulerHeld.current = held)}
         onPick={(step) => onSeek(step / stepsPerBeat)}
         onRange={(first, last) => onRange({ from: first / stepsPerBeat, to: last / stepsPerBeat })}
       />
     </Stack>
+  )
+  if (!span.canBack && !span.canForward) return timeline
+  return (
+    <Column width="fill" align="stretch">
+      {timeline}
+      <Row>
+        <Label width={left + 1}> </Label>
+        <HorizontalScrollbar {...span.bar} width={(to - from) * cell} onScroll={span.scrollTo} />
+      </Row>
+    </Column>
   )
 }
 

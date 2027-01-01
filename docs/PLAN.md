@@ -19,10 +19,13 @@
    - Effects for single notes, as in a tracker (done). Not yet: a note that plays only in some rounds, or from the middle of a sound.
    - Arrangements (done): stems put together bar by bar, played live, so that a stem of an area comes and goes with it. Not yet: an arrangement in
      another one.
+   - Loops cut out of one recording (done): picked by their beats in a picture of the sound, and played from the one file. Not yet: a recording
+     at another tempo than the project, or loops that are not whole bars.
    - Saving them as ogg (done): measured in Chromium only. Other browsers get WAV if they have no Opus encoder.
 5. **ac-dc-edit** plays projects since `v0.1.0`, and there the map designer chooses which arrangements and stems of a piece play
    on a level. It needs `v0.3.0` for version 2 of the project format, the only one that the studio writes and reads,
-   and `v0.4.0` for stems that are silent in one area: older ones ignore that. A change of
+   and `v0.4.0` for stems that are silent in one area: older ones ignore that. Loops cut out of a
+   recording (`from` of a stem) need the next release: older ones play the recording from its start instead. A change of
    the format needs a new release for it at the same time.
 6. **Later:** one-shot stingers, tempo changes, effects that change with the area, playing an arrangement by hand.
 

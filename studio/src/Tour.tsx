@@ -16,6 +16,10 @@ export const TOUR_STEPS: readonly TourStep[] = [
     text: 'File > New loop (N) asks for a sound, then shows a grid. Pencil (B) adds notes, Arrow (V) selects and moves them. "chords" builds a progression: press 1 to 7. The tabs below have the synth, its effects, and a piano: play it with A to L. Done brings you back; Edit > Notes opens it again.',
   },
   {
+    title: 'Cut up a recording',
+    text: 'One long file is enough for many loops. Add it, then choose Edit > Create loop from audio. "Find the beat" lines up the grid. Drag over the beats you want, listen, and press Create loop (C). Each loop is a stem for your arrangements, and the file is kept only once.',
+  },
+  {
     title: 'Set the time',
     text: 'Under "Time", enter the BPM (how fast it is) and the beats per bar (nearly always 4). Not sure of the BPM? "Find BPM" offers those that fit your files. Help > BPM, beats and bars explains the words.',
   },

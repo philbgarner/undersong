@@ -35,12 +35,16 @@ export function playsLabel(plays: Plays): string {
 export const areaList = (count: number): Area[] => Array.from({ length: count }, (_, i): Area => `${i + 1}`)
 
 export interface BenchStem {
-  /** Also the id of its audio. */
+  /** Also the id of its audio, unless `asset` says another. */
   id: string
   /** What the user calls it. Can be empty: stemLabel has something to show. */
   name: string
   /** The name of the file it came from. A loop that was made here has none. */
   file?: string
+  /** The audio it shares with other stems: of a copy, or of a loop that is cut out of a file. */
+  asset?: string
+  /** Where its loop begins in that audio, in seconds, for one that is cut out of it. Such a loop always has `bars`. */
+  from?: number
   /** Of its audio, in seconds. */
   duration: number
   /** How many bars the loop of its file has, where that isn't worked out from the length. The rest is its tail. */
@@ -63,6 +67,19 @@ type Named = Pick<BenchStem, 'name' | 'file' | 'pattern' | 'arrangement'>
 
 /** Whether its sound is made here, from notes or from other stems. */
 export const isMade = ({ pattern, arrangement }: Pick<BenchStem, 'pattern' | 'arrangement'>) => Boolean(pattern ?? arrangement)
+
+/** Whether it is a loop that is cut out of a file. */
+export const isCut = ({ from }: Pick<BenchStem, 'from'>) => from !== undefined
+
+/** The id of the audio it plays. */
+export const assetOf = ({ id, asset }: Pick<BenchStem, 'id' | 'asset'>) => asset ?? id
+
+/** The ids that a new stem can't have: its audio would take the place of another. */
+export const takenIds = ({ stems }: Pick<Bench, 'stems'>) => stems.flatMap((stem) => [stem.id, assetOf(stem)])
+
+/** The loops that are cut out of one file, from its start to its end. */
+export const cutsFrom = ({ stems }: Pick<Bench, 'stems'>, asset: string) =>
+  stems.filter((stem) => isCut(stem) && assetOf(stem) === asset).sort((a, b) => (a.from ?? 0) - (b.from ?? 0))
 
 /** What a stem plays: the instrument of a loop that was made here, or the name of its file. */
 export function stemSource({ name, file, pattern, arrangement }: Named): string {
@@ -162,11 +179,12 @@ const liveArrangement = (arrangement: Arrangement, stems: readonly BenchStem[]):
   }),
 })
 
-const cueStem = ({ id, name, bars, volume, echo, reverb, lowCut, highCut, pattern, arrangement }: BenchStem, stems: readonly BenchStem[], section?: string): Stem => ({
+const cueStem = ({ id, asset = id, from, name, bars, volume, echo, reverb, lowCut, highCut, pattern, arrangement }: BenchStem, stems: readonly BenchStem[], section?: string): Stem => ({
   id, name, volume,
-  ...(arrangement ? { arrangement: liveArrangement(arrangement, stems) } : { assetId: id }),
+  ...(arrangement ? { arrangement: liveArrangement(arrangement, stems) } : { assetId: asset }),
   // The file of a loop that was made here has its tail after these.
   ...(pattern ? { bars: pattern.bars } : bars === undefined ? {} : { bars }),
+  ...(from === undefined ? {} : { from }),
   ...filtersOf({ lowCut, highCut }),
   ...(section === undefined ? {} : { section }),
   ...(echo.amount > 0 ? { echo } : {}),
@@ -199,11 +217,47 @@ export function editingBench(bench: Bench, id: string, withOthers: boolean): Ben
   }
 }
 
+/** The stem that plays a whole file while loops are cut out of it. No other can have this id. */
+const WHOLE = ' whole'
+
+/** The bench as it is heard while loops are cut out of a file: only that file, from its first beat on. */
+export const cuttingBench = (bench: Bench, asset: string, from: number, bars: number): Bench => ({
+  ...bench, mode: 'layers', bars,
+  stems: [
+    ...bench.stems.map((stem): BenchStem => ({ ...stem, plays: 'never' })),
+    { id: WHOLE, name: WHOLE, asset, from, bars, duration: 0, volume: 1, plays: 'always', echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB },
+  ],
+})
+
+/**
+ * Adds a loop that is cut out of the file of a stem, right below that and the loops before it. It waits to be put into an arrangement. At the
+ * first one, the file itself falls silent, as it is only what the loops are made of then, unless an arrangement plays it.
+ */
+export function withCut(bench: Bench, of: string, cut: { id: string; from: number; bars: number }): Bench {
+  const source = bench.stems.find((stem) => stem.id === of)
+  if (!source) return bench
+  const asset = assetOf(source)
+  const isFirst = cutsFrom(bench, asset).length === 0 && arrangementsWith(bench, of).length === 0
+  const file = source.file ?? source.name
+  const names = new Set(bench.stems.map(stemLabel))
+  const base = file.replace(/\.\w+$/, '')
+  let n = 1
+  while (names.has(`${base} loop ${n}`)) n++
+  const added: BenchStem = { name: `${base} loop ${n}`, file, asset, duration: 0, volume: source.volume, plays: 'arrangement', echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB, ...cut }
+  const stems = bench.stems.map((stem): BenchStem => (stem.id === of && isFirst && !isCut(stem) ? { ...stem, plays: 'never' } : stem))
+  const at = stems.map(assetOf).lastIndexOf(asset) + 1
+  // The music was as long as the recording. Now it is as long as what is left to hear.
+  const lengthOf = (stem: BenchStem) => stem.pattern?.bars ?? stem.arrangement?.bars ?? fitLength(bench, stem.duration, stem.bars).bars
+  const isAsLong = isFirst && !isCut(source) && lengthOf(source) === bench.bars
+  const bars = isAsLong ? Math.max(EMPTY_BENCH.bars, ...stems.filter(({ plays }) => plays !== 'never').map(lengthOf)) : bench.bars
+  return withDurations({ ...bench, bars: Math.max(bars, cut.bars), stems: [...stems.slice(0, at), added, ...stems.slice(at)] })
+}
+
 /** The bench at another tempo or with other notes: the loops made here are as long as their bars then. */
 export const withDurations = (bench: Bench): Bench => ({
   ...bench,
   stems: bench.stems.map((stem) => {
-    const made = stem.pattern ?? stem.arrangement
+    const made = stem.pattern ?? stem.arrangement ?? (isCut(stem) && stem.bars ? { bars: stem.bars } : undefined)
     const duration = made ? patternSeconds(made, bench) : stem.duration
     return duration === stem.duration ? stem : { ...stem, duration }
   }),
@@ -221,7 +275,7 @@ export const withLoopBars = (bench: Bench, id: string, bars: number | undefined)
   }),
 })
 
-/** Adds a copy of a stem right below it, with a name of its own. Its audio needs the new id too. */
+/** Adds a copy of a stem right below it, with a name of its own. What is made here is made again for it, and a file is shared. */
 export function withCopy(bench: Bench, id: string, copyId: string): Bench {
   const at = bench.stems.findIndex((stem) => stem.id === id)
   const stem = bench.stems[at]
@@ -231,7 +285,7 @@ export function withCopy(bench: Bench, id: string, copyId: string): Bench {
   const base = stemLabel(stem).replace(/\.\w+$/, '').replace(/ \d+$/, '')
   let n = 2
   while (names.has(`${base} ${n}`)) n++
-  return { ...bench, stems: [...bench.stems.slice(0, at + 1), { ...stem, id: copyId, name: `${base} ${n}` }, ...bench.stems.slice(at + 1)] }
+  return { ...bench, stems: [...bench.stems.slice(0, at + 1), { ...stem, ...(isMade(stem) ? {} : { asset: assetOf(stem) }), id: copyId, name: `${base} ${n}` }, ...bench.stems.slice(at + 1)] }
 }
 
 /** The arrangements that play a stem somewhere. */
@@ -323,8 +377,11 @@ export const usedSources = ({ stems }: Pick<Bench, 'stems'>): string[] =>
 export function benchProject(bench: Bench, endings: ReadonlyMap<string, string> = new Map(), sources: ReadonlyMap<string, string> = new Map()): Project {
   const files: string[] = []
   // An arrangement is in the cue. It has no sound of its own.
-  const assets = bench.stems.filter(({ arrangement }) => !arrangement).map((stem) => {
-    const { id, pattern } = stem
+  // Stems that share their audio have one between them.
+  const first = bench.stems.filter((stem, i, all) => !stem.arrangement && all.findIndex((one) => assetOf(one) === assetOf(stem)) === i)
+  const assets = first.map((stem) => {
+    const { pattern } = stem
+    const id = assetOf(stem)
     // A file keeps its own name, whatever the stem is called.
     const file = uniqueFileName(isMade(stem) ? stemLabel(stem) + (endings.get(id) ?? '') : stemSource(stem), files)
     files.push(file)
@@ -356,10 +413,10 @@ export function projectBench(project: Project, durations: ReadonlyMap<string, nu
     return place === 'always' ? place : (areaList(areas).find((area) => areaId(area) === place) ?? (arrangement ? 'never' : 'arrangement'))
   }
   const stems = cue.stems.map((stem): BenchStem => {
-    const { id, name, volume, echo = DEFAULT_ECHO, reverb = DEFAULT_REVERB, lowCut, highCut, bars, arrangement: live } = stem
+    const { id, assetId, from, name, volume, echo = DEFAULT_ECHO, reverb = DEFAULT_REVERB, lowCut, highCut, bars, arrangement: live } = stem
     const arrangement = live && { ...live, tracks: live.tracks.map(({ stem, volume, bars }) => ({ stem, volume, bars })) }
-    const { pattern, file } = project.assets.find((asset) => asset.id === id) ?? {}
-    return { id, name, volume, duration: arrangement ? patternSeconds(arrangement, cue) : (durations.get(id) ?? 0), plays: placeOf(stem), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : arrangement ? { arrangement } : { file, ...(bars === undefined ? {} : { bars }) }) }
+    const { pattern, file } = project.assets.find((asset) => asset.id === assetId) ?? {}
+    return { id, name, volume, duration: arrangement ? patternSeconds(arrangement, cue) : from !== undefined && bars ? patternSeconds({ bars }, cue) : (durations.get(assetId ?? id) ?? 0), plays: placeOf(stem), echo, reverb, ...filtersOf({ lowCut, highCut }), ...(pattern ? { pattern } : arrangement ? { arrangement } : { file, ...(assetId === undefined || assetId === id ? {} : { asset: assetId }), ...(from === undefined ? {} : { from }), ...(bars === undefined ? {} : { bars }) }) }
   })
   const { quantize = 'bar', fade = MODE_FADE[mode] } = cue.rules[0] ?? {}
   const bench: Bench = {

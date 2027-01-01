@@ -28,7 +28,7 @@ const START_LENGTH = 0.02
 const LOADING = 'Loading...'
 
 /** The highest and lowest value in each of `count` parts. */
-function outline(samples: Float32Array, count: number): [low: number, high: number][] {
+export function outline(samples: Float32Array, count: number): [low: number, high: number][] {
   const size = samples.length / count
   return Array.from({ length: count }, (_, n) => {
     let [low, high] = [0, 0]

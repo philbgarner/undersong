@@ -47,6 +47,8 @@ export function validateCue(cue: Cue): string[] {
     inSection(`Stem "${stem.name}"`, stem.section)
     check((stem.assetId === undefined) !== (stem.arrangement === undefined), `Stem "${stem.name}" must have either a sound or an arrangement`)
     check(stem.bars === undefined || (isCount(stem.bars) && !stem.arrangement), `The loop of stem "${stem.name}" must be a whole number of bars from 1`)
+    check(stem.from === undefined || (Number.isFinite(stem.from) && stem.from >= 0), `The loop of stem "${stem.name}" must begin at 0 seconds or later`)
+    check(stem.from === undefined || stem.bars !== undefined, `Stem "${stem.name}" is cut out of its sound, so it must say how many bars it has`)
     if (!stem.arrangement) continue
     for (const problem of validateArrangement(stem.arrangement, playable)) check(false, `${stem.name}: ${problem}`)
     for (const state of stem.arrangement.tracks.flatMap(({ states: only = [], except = [] }) => [...only, ...except])) {

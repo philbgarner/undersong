@@ -125,6 +125,8 @@ const file = await encodeLoop(sound, 4 * OPUS_RATE)                          // 
   the loop ends. `wavFile` can say it too, and `loopSecondsOf` reads it. `mixArrangement` gives a tail with `{ tail: true }`.
 - `setHeard` says in which bars of an arrangement a stem plays. `mixArrangement` makes one loop of it, for a file. That is a fixed mix, with
   every track in it whatever its states, and it is turned down where it would be too loud.
+- For cutting loops out of a recording, `findTempo` tells its BPM and where a beat is, `spectrogram` how high its sounds are over time, and
+  `wholeBars` makes a loop of the beats that were chosen.
 - `encodeLoop` uses the browser's own Opus encoder. Where `canEncodeOgg()` says no, there is `wavFile`, with 16 or 24 bits.
 - In a project, an asset can have the `pattern` it was made from, so that it can be edited again. A game doesn't need to look at it.
 
@@ -160,6 +162,8 @@ engine.setCue(settings.cues[0])
   before. `bars` of a stem says how long the loop is. Without it, that is worked out: 4 bars and a half are 4 bars with a tail.
   More than 4 bars with a tail are taken for 4, 8, 12 and so on.
   `fitLength` tells how far off a file is, and `guessGrids` at which BPMs a set of files fits.
+- A stem can be a loop that is cut out of a longer recording: `from` says where it begins, in seconds, and `bars` how long it is. Several
+  stems can share one asset, so the recording is loaded only once: `addStem(cue, { name: 'verse', assetId: 'song', from: 12.5, bars: 4 })`.
 - Stems may differ in length: a 2-bar loop repeats under a 32-bar one.
 - Audio is kept decoded, at about 21 MB per minute of stereo. A phrase that repeats four times in its file is better cut to one.
 - Stems add up. Together they shouldn't go over full volume; the engine's own volume is 0.8 by default.
@@ -174,6 +178,9 @@ The keys A to ' and the row above play the sound like a piano, and Z and X chang
 With Record on, on the tab Keys, what you play while the loop plays is written into it as notes.
 A click gives the beat there, and a bar is counted in before a recording starts. Both can be switched off.
 Space plays and stops. Knobs and faders are dragged, with Shift for small steps, or turned with the arrow keys; a knob takes the wheel too. A double click goes back to the start, and the value can be typed.
+One long recording is enough for many loops: Edit > Create loop from audio shows its wave and its frequencies. "Find the beat" lines up the
+grid, dragging over beats plays them again and again, and "Create loop" (C) makes a stem of them. The file is in the project only once.
+A timeline that is longer than the screen has a scrollbar. Over notes, Shift and the wheel scroll it too.
 "New arrangement" puts stems together bar by bar into one longer piece. The list shows its stems inside it.
 A stem set to "in arrangement" can be in several, and plays whenever one of them does. One of an area waits for that area there too, and one set to
 "never" is silent everywhere. "not in area 1" is the opposite of "in area 1": in arrangements, the stem is silent while that area is on. A stem that is
@@ -184,6 +191,8 @@ npm install
 npm run studio:install   # once
 npm run dev
 ```
+
+Help > What's changed lists the latest changes, which are written in `studio/src/changes.ts`. It opens by itself once after each update.
 
 Files stay in the browser: nothing is uploaded. "Add demo loops" makes some if you have none.
 

@@ -111,7 +111,7 @@ export function loudestAt(samples: Float32Array, sampleRate: number): number {
 }
 
 /** A Fourier transform in place, of a power of two of numbers. */
-function transform(re: Float64Array, im: Float64Array, direction: 1 | -1) {
+export function transform(re: Float64Array, im: Float64Array, direction: 1 | -1) {
   const n = re.length
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1

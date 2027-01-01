@@ -13,6 +13,8 @@ export {
 export { ARRANGEMENT_BARS_MAX, validateArrangement } from '../model/arrangement.ts'
 export type { Arrangement, Track } from '../model/types.ts'
 export { cutTone, loudestAt, TONE_SECONDS, toneWave } from './tone.ts'
+export { findTempo, type Tempo } from './tempo.ts'
+export { spectrogram, wholeBars } from './recording.ts'
 export { INSTRUMENT_RANGES, PRESETS, type Preset, type Range } from './presets.ts'
 export { pitchFrequency, renderNote, renderPattern, renderPatternNote, renderRounds, renderWithTail, type Rounds } from './render.ts'
 export { DEFAULT_ECHO, DEFAULT_REVERB, ROOMS, type Room, type Stereo } from '../effects/effects.ts'

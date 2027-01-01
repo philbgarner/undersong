@@ -1,5 +1,6 @@
 // Making an arrangement: editing its bars, and mixing it down to one loop for a file. The engine plays it without that.
 import { activeFilters, echo, echoRepeats, filter, FILTER_MEMORY, reverb, type Filters, type Room, type Stereo } from '../effects/effects.ts'
+import { sliceLoop } from '../effects/slice.ts'
 import { tailRing, withoutSilence } from '../effects/tail.ts'
 import { barSeconds, beatSeconds, fitLength } from '../engine/clock.ts'
 import { ARRANGEMENT_BARS_MAX, BAR_FADE, ringBars } from '../model/arrangement.ts'
@@ -60,6 +61,8 @@ export interface Ingredient extends Filters {
   channels: readonly Float32Array[]
   /** How many bars its loop has, as in a stem. */
   bars?: number
+  /** Where that begins in `channels`, in seconds, as in a stem. */
+  from?: number
   /** The same as it is the first time around, as renderRounds gives it. Left out: `channels` have their tail after the loop, if any. */
   first?: readonly Float32Array[]
   echo?: Echo
@@ -103,7 +106,8 @@ function addTo(target: Float32Array, sound: Float32Array, amount = 1) {
 }
 
 /** A sound as it is the first time around, and as it is in every other round. */
-function roundsOf({ channels, first, bars }: Ingredient, grid: Grid, sampleRate: number): { own: number; loop: readonly Float32Array[]; first?: readonly Float32Array[] } {
+function roundsOf({ channels, first, bars, from }: Ingredient, grid: Grid, sampleRate: number): { own: number; loop: readonly Float32Array[]; first?: readonly Float32Array[] } {
+  if (from !== undefined && bars !== undefined) return { own: bars, loop: sliceLoop(channels, sampleRate, from, bars * barSeconds(grid)) }
   const { bars: own, seconds, hasTail } = fitLength(grid, (channels[0]?.length ?? 0) / sampleRate, first ? undefined : bars)
   if (first) return { own, loop: channels, first }
   const round = seconds * sampleRate

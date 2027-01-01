@@ -24,6 +24,12 @@ describe('project.json', () => {
   it('comes back the same', () => {
     expect(parseProject(serializeProject(project))).toEqual(project)
   })
+  it('keeps stems that are cut out of one sound', () => {
+    const cut = { ...project, cues: [addStem(addStem(cue, { name: 'one', assetId: 'x', from: 1.25, bars: 2 }), { name: 'two', assetId: 'x', from: 0, bars: 4 })] }
+    expect(parseProject(serializeProject(cut))).toEqual(cut)
+    expect(() => serializeProject({ ...project, cues: [addStem(cue, { name: 'one', assetId: 'x', from: 1 })] })).toThrow(/how many bars/)
+    expect(() => serializeProject({ ...project, cues: [addStem(cue, { name: 'one', assetId: 'x', from: -1, bars: 1 })] })).toThrow(/0 seconds or later/)
+  })
   it('says what is wrong with another file', () => {
     expect(() => parseProject('hello')).toThrow(/JSON/)
     expect(() => parseProject('{}')).toThrow(/not an undersong project/)

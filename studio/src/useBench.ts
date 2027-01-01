@@ -9,7 +9,7 @@ import {
 } from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
 import {
-  areasFor, audioFiles, benchCue, benchProject, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, shareEffects, stemLabel, usedSources, withCopy, withLoopBars, withDurations, withoutStem, type Area, type Bench,
+  areasFor, assetOf, audioFiles, benchCue, benchProject, cuttingBench, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, shareEffects, stemLabel, takenIds, usedSources, withCopy, withCut, withLoopBars, withDurations, withoutStem, type Area, type Bench,
   type BenchStem,
 } from './bench.ts'
 import { demoLoops } from './demoLoops.ts'
@@ -152,6 +152,12 @@ function describe({ stems, section }: Changes, { stems: all }: Bench): string {
   return parts.join(', ') || 'nothing changes'
 }
 
+/** How a file is heard while loops are cut out of it: from this second on, in so many bars. */
+export interface Cutting {
+  from: number
+  bars: number
+}
+
 /** Where the music plays from, for the editors. */
 export interface Transport {
   /** In beats from the start. */
@@ -175,15 +181,22 @@ export function useBench() {
   const [withOthers, setWithOthers] = useState(true)
   const [caret, setCaret] = useState(0)
   const [range, setRange] = useState<BeatRange | null>(null)
-  const edited = bench.stems.find((stem) => stem.id === editing && isMade(stem))
+  const shown = bench.stems.find((stem) => stem.id === editing)
+  const edited = shown && isMade(shown) ? shown : undefined
   const editedId = edited?.id
+  /** The file that loops are cut out of, or one of those loops. */
+  const cutFrom = shown && !isMade(shown) ? shown : undefined
+  const cutAsset = cutFrom && assetOf(cutFrom)
+  const [cutting, setCutting] = useState<Cutting>({ from: 0, bars: 1 })
   // An arrangement has the others in it.
   const hearOthers = withOthers && !edited?.arrangement
   const unsaved = bench !== saved && (bench.stems.length > 0 || bench.credits.trim() !== '')
 
   useEffect(
-    () => engine.setCue(benchCue(editedId === undefined ? bench : editingBench(bench, editedId, hearOthers))),
-    [bench, editedId, hearOthers],
+    () => engine.setCue(benchCue(
+      cutAsset !== undefined ? cuttingBench(bench, cutAsset, cutting.from, cutting.bars) : editedId === undefined ? bench : editingBench(bench, editedId, hearOthers),
+    )),
+    [bench, editedId, hearOthers, cutAsset, cutting],
   )
   useEffect(() => loops.update(bench), [bench])
 
@@ -211,11 +224,13 @@ export function useBench() {
 
   /** Adds stems that are made here. Returns the ids. */
   function addLoops(all: readonly ({ name: string } & ({ pattern: Pattern } | { arrangement: Arrangement }))[], grid: Partial<Bench> = {}): string[] {
-    const taken = bench.stems.map((stem) => stem.id)
+    const taken = takenIds(bench)
+    // Where nothing plays by itself yet, such as after cutting loops out of a file, the first one is heard at once.
+    const before = bench.stems.some(({ plays }) => plays !== 'never' && plays !== 'arrangement') ? bench.stems.length : 0
     const added = all.map(({ name, ...made }, i): BenchStem => {
       const id = uniqueId(name, taken)
       taken.push(id)
-      return { id, name, duration: 0, volume: 'pattern' in made ? LOOP_VOLUME : 1, plays: defaultPlays(bench.stems.length + i), echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB, ...made }
+      return { id, name, duration: 0, volume: 'pattern' in made ? LOOP_VOLUME : 1, plays: defaultPlays(before + i), echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB, ...made }
     })
     setBench((old) => {
       const stems = [...old.stems, ...added]
@@ -228,7 +243,7 @@ export function useBench() {
   async function add(files: readonly { name: string; input: Blob }[], grid: Partial<Bench> = {}) {
     setLoading(true)
     const timed = { ...bench, ...grid }
-    const taken = bench.stems.map((stem) => stem.id)
+    const taken = takenIds(bench)
     const jobs = files.map(({ name, input }) => {
       const id = uniqueId(name.replace(/\.\w+$/, ''), taken)
       taken.push(id)
@@ -254,7 +269,7 @@ export function useBench() {
     for (const { name, duration, bars, offBy, hasTail } of good) {
       log.add(`${name}: ${duration.toFixed(3)} s, ${bars} bars at ${timed.bpm} BPM`)
       if (hasTail) {
-        log.add(`${name}: the last ${offBy.toFixed(2)} s are taken for its tail. If that is wrong, set the BPM, or Edit > Loop length.`)
+        log.add(`${name}: the last ${offBy.toFixed(2)} s are taken for its tail. If that is wrong, set the BPM. To use only parts of it: Edit > Create loop from audio.`)
       } else if (Math.abs(offBy) > OFF_BY) {
         log.add(`${name} is ${Math.abs(offBy).toFixed(2)} s shorter than that. Is the BPM right? Find BPM shows which ones fit.`, WARNING)
       }
@@ -275,26 +290,9 @@ export function useBench() {
     setLoading(false)
   }
 
-  async function copyStem(id: string) {
+  function copyStem(id: string) {
     const stem = bench.stems.find((one) => one.id === id)
-    if (!stem) return
-    const copyId = uniqueId(stemLabel(stem), bench.stems.map((one) => one.id))
-    // What is made here is made again for the copy. A file is shared.
-    if (!isMade(stem)) {
-      const blob = sources.get(id)
-      if (!blob) return
-      setLoading(true)
-      try {
-        await engine.setAudio(copyId, blob)
-        sources.set(copyId, blob)
-      } catch (error) {
-        log.add(`${stemLabel(stem)} can't be copied: ${inWords(error)}`, WARNING)
-        return
-      } finally {
-        setLoading(false)
-      }
-    }
-    setBench((old) => withCopy(old, id, copyId))
+    if (stem) setBench((old) => withCopy(old, id, uniqueId(stemLabel(stem), takenIds(old))))
   }
 
   /** Empties the engine, for another project. */
@@ -303,7 +301,7 @@ export function useBench() {
     engine.reset()
     setInside(new Set())
     show(null)
-    for (const { id } of bench.stems) {
+    for (const id of takenIds(bench)) {
       engine.removeAudio(id)
       loops.forget(id)
     }
@@ -450,6 +448,36 @@ export function useBench() {
     /** The stem on the screen of notes, if any. */
     edited,
     edit: show,
+    /** The file on the screen where loops are cut out of it, if any, or the loop that was opened there. */
+    cutFrom,
+    /** How that file is heard. */
+    cutting,
+    setCutting(next: Cutting) {
+      keepPlace(next.bars)
+      setCutting(next)
+    },
+    /** One channel of a file, to be looked at. */
+    async loadFile(asset: string): Promise<Source> {
+      const blob = sources.get(asset)
+      if (!blob) throw new Error('its audio is missing')
+      return sourceOf(asset, asset, await engine.context.decodeAudioData(await blob.arrayBuffer()))
+    },
+    /** A loop out of the file of a stem. Returns its id. */
+    createCut(of: string, from: number, bars: number): string {
+      const stem = bench.stems.find((one) => one.id === of)
+      const id = uniqueId(`${stem?.file?.replace(/\.\w+$/, '') ?? 'audio'} loop`, takenIds(bench))
+      const next = withCut(bench, of, { id, from, bars })
+      const added = next.stems.find((one) => one.id === id)
+      if (added) log.add(`made "${added.name}", ${bars} ${bars === 1 ? 'bar' : 'bars'} long. New arrangement (A) puts loops together.`)
+      for (const { id: other, plays } of bench.stems) {
+        if (plays !== 'never' && next.stems.find((one) => one.id === other)?.plays === 'never') log.add(`${stem ? stemLabel(stem) : of} itself is set to never play now, as the loops are made of it.`)
+      }
+      setBench(next)
+      return id
+    },
+    moveCut: (id: string, from: number, bars: number) => setBench((old) => withDurations({
+      ...old, bars: Math.max(old.bars, bars), stems: old.stems.map((stem) => (stem.id === id ? { ...stem, from, bars } : stem)),
+    })),
     transport: {
       caret,
       range,
@@ -489,7 +517,7 @@ export function useBench() {
       }
       const stem = bench.stems.find(({ id }) => id === from.stem)
       if (stem && isMade(stem)) await loops.writeFiles([stem.id])
-      const blob = sources.get(from.stem)
+      const blob = stem && sources.get(assetOf(stem))
       if (!stem || !blob) throw new Error('its audio is missing')
       return kept(uniqueFileName(isMade(stem) ? `${stemLabel(stem)}${loops.endings.get(stem.id) ?? ''}` : (stem.file ?? stem.name), []), blob, stemLabel(stem))
     },
@@ -529,12 +557,21 @@ export function useBench() {
       if (id) show(id)
     },
 
-    copyStem: (id: string) => void copyStem(id),
+    copyStem,
 
     removeStem(id: string) {
-      engine.removeAudio(id)
-      loops.forget(id)
-      sources.delete(id)
+      const stem = bench.stems.find((one) => one.id === id)
+      const next = withoutStem(bench, id)
+      // The screen of its file stays open, as long as anything else is made of that.
+      if (id === editing) setEditing((stem && !isMade(stem) && next.stems.find((one) => assetOf(one) === assetOf(stem))?.id) || null)
+      // A file stays as long as anything is made of it.
+      if (stem && !next.stems.some((one) => assetOf(one) === assetOf(stem))) {
+        for (const one of [id, assetOf(stem)]) {
+          engine.removeAudio(one)
+          loops.forget(one)
+          sources.delete(one)
+        }
+      }
       setBench((old) => withoutStem(old, id))
     },
 

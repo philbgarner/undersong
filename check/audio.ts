@@ -513,6 +513,24 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const step = biggestStep((await context.startRendering()).getChannelData(0))
     return { ok: step < 0.03, detail: `biggest step ${step.toFixed(4)}` }
   },
+  async 'loops cut out of one recording play their own part, alone and in an arrangement'() {
+    // Every beat has a level of its own.
+    const audio = buffer(20, (data) => data.forEach((_, i) => (data[i] = (Math.floor(i / (RATE / 2)) + 1) / 50)))
+    let cue = addStem(createCue({ bars: 2 }), { name: 'a', assetId: 'x', from: 2.5, bars: 1 })
+    cue = addStem(cue, { name: 'b', assetId: 'x', from: 10, bars: 1 })
+    cue = addStem(cue, { name: 'mix', arrangement: { bars: 2, tracks: [{ stem: 'b', volume: 1, bars: [1] }] } })
+    cue = { ...addState(cue, { name: 'all', mix: { a: 1, mix: 1 } }), initial: 'all' }
+    const sound = await render(cue, { x: audio }, 12.5)
+    // The sixth to the ninth beat of it, and in every other bar also the 21st to the 24th.
+    const off = Array.from({ length: 24 }, (_, beat) => Math.abs(value(sound, START + 0.25 + beat / 2) - (6 + (beat % 4) + (beat % 8 >= 4 ? 21 + (beat % 4) : 0)) / 50))
+    return { ok: Math.max(...off) < 0.001, detail: `off by ${Math.max(...off).toFixed(4)} at most` }
+  },
+  async 'a loop cut out of a recording has no click'() {
+    const audio = buffer(8, (data) => data.forEach((_, i) => (data[i] = 0.5 * Math.sin((2 * Math.PI * 100.3 * i) / RATE))))
+    const cue = { ...addState(addStem(createCue({ bars: 1 }), { name: 'a', assetId: 'x', from: 1.234, bars: 1 }), { name: 'all', mix: { a: 1 } }), initial: 'all' }
+    const step = biggestStep((await render(cue, { x: audio }, 9)).subarray(Math.round(0.2 * RATE)))
+    return { ok: step < 0.03, detail: `biggest step ${step.toFixed(4)}` }
+  },
   async 'a loop from the synth has no seam as an ogg file'() {
     // A bell that is struck just before the end rings on over the seam.
     const bell = createPattern(PRESETS.find(({ id }) => id === 'bell'), { bars: 1 })

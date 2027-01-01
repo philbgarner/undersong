@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { CellPainter, ListItem, RichText, UiNode } from 'atomic-tui'
+import type { CellPainter, ListItem, UiNode } from 'atomic-tui'
 import {
   Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
 import { PRESETS, removeTrack, setTrackVolume } from '../../src/synth/index.ts'
 import { Dialog, LitRow, Panel } from './frames.ts'
+import { AboutDialog, useAbout } from './AboutDialog.tsx'
+import { AudioEditor } from './AudioEditor.tsx'
 import { ArrangementEditor } from './ArrangementEditor.tsx'
 import { EffectsDialog } from './EffectsDialog.tsx'
 import { NumberField } from './NumberField.tsx'
@@ -13,7 +15,7 @@ import { OnOver } from './Overlay.tsx'
 import { MetalDefs } from './hardware.tsx'
 import { LengthDialog } from './LengthDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
-import { areaList, areasFor, MODE_FADE, arrangementsWith, doubled, hasEffects, isInArea, isMade, playsLabel, stemLabel, stemSource, stemTree, withEffects, type Bench, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, arrangementsWith, assetOf, cutsFrom, doubled, hasEffects, isCut, isInArea, isMade, playsLabel, stemLabel, stemSource, stemTree, withEffects, type Bench, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { usePlayKeys } from './keys.ts'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
@@ -44,15 +46,6 @@ const REMOVE = [
 ]
 const CREDITS_HINT = 'Music by ...'
 const CLOSE = [{ id: 'close', label: 'Close' }]
-const linkTo = (href: string) => ({ text: href, href })
-const ABOUT: RichText = [`undersong studio
-
-Adaptive music for web games. MIT licence.
-
-Created by GiriuDvasios (`, linkTo('https://www.youtube.com/@DRVRNOID'), `)
-and philbgarner (`, linkTo('https://github.com/philbgarner/'), `)
-
-Font: IBM VGA 9x16 from the Ultimate Oldschool PC Font Pack by VileR (int10h.org), CC BY-SA 4.0.`]
 const TIMING_HELP = `BPM: how fast the music is, in beats per minute. Tap your foot to it and count for a minute.
 
 Beats per bar: how many beats until it feels like starting over. Nearly always 4; a waltz has 3.
@@ -153,7 +146,6 @@ interface StemRowProps {
   onRemove(): void
   onEdit(): void
   onEffects(): void
-  onLength(): void
   saving: Saving
 }
 
@@ -161,14 +153,14 @@ interface StemRowProps {
 const ONE_ROW_COLS = 135
 
 /** One row, or two where there is no room for that. */
-function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loading, onChange, onCopy, onRemove, onEdit, onEffects, onLength, saving }: StemRowProps) {
+function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loading, onChange, onCopy, onRemove, onEdit, onEffects, saving }: StemRowProps) {
   const [menu, setMenu] = useState(false)
   const opener = useRef<UiNode>(null)
   const items = useMemo<ListItem[]>(
     () => [
-      ...(isMade(stem) ? [{ id: 'notes', label: stem.pattern ? 'Notes...' : 'Arrangement...' }] : []),
+      { id: 'edit', label: stem.pattern ? 'Notes...' : stem.arrangement ? 'Arrangement...' : isCut(stem) ? 'Loop in the audio...' : 'Create loop from audio...' },
       { id: 'effects', label: 'Effects...', glyph: hasEffects(stem) ? '✓' : ' ' },
-      ...(isMade(stem) ? [{ id: 'line', separator: true }, ...saving.items] : [{ id: 'length', label: 'Loop length...', glyph: stem.bars === undefined ? ' ' : '✓' }]),
+      ...(isMade(stem) ? [{ id: 'line', separator: true }, ...saving.items] : []),
     ],
     [stem, saving],
   )
@@ -182,7 +174,7 @@ function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loadi
   // A file that still goes by its own name needn't be named twice.
   const plain = !isMade(stem) && source === stem.name
   const instrument = (width: number) => <Label width={width} style={dim}>{plain ? '' : source}</Label>
-  const actions: Record<string, () => void> = { notes: onEdit, effects: onEffects, length: onLength }
+  const actions: Record<string, () => void> = { edit: onEdit, effects: onEffects }
   const lead = fold
     ? <Button width={3} onClick={fold.onToggle}>{fold.isOpen ? '▼' : '►'}</Button>
     : <Label width={3} style={dim}>{within ? (within.isLast ? ' └─' : ' ├─') : ''}</Label>
@@ -272,7 +264,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const live = useLive(bpm)
   const tour = useTour(TOUR_STEPS)
   const [volume, setVolume] = useState(START_VOLUME)
-  const [about, setAbout] = useState(false)
+  const about = useAbout()
   const [themes, setThemes] = useState(false)
   const [credits, setCredits] = useState(false)
   const [timing, setTiming] = useState(false)
@@ -288,10 +280,11 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     savingOf(wrapped === 'on', (next) => setWrapped(next ? 'on' : 'off'), (format) => bench.saveLoop(id, format, wrapped === 'on'), bench.loading, before)
   /** A stem that is to be removed from an arrangement, or from all. */
   const [removing, setRemoving] = useState<{ id: string; from: string } | null>(null)
-  const { loading, edited } = bench
+  const { loading, edited, cutFrom } = bench
+  const isEditing = edited !== undefined || cutFrom !== undefined
   const empty = stems.length === 0
-  // Loops made here fit any tempo, so they say nothing about it.
-  const files = useMemo(() => stems.filter((stem) => !isMade(stem)), [stems])
+  // Loops made here fit any tempo, so they say nothing about it. Nor does a recording that loops are cut out of.
+  const files = useMemo(() => stems.filter((stem) => !isMade(stem) && cutsFrom({ stems }, assetOf(stem)).length === 0), [stems])
   const canArrange = stems.some((stem) => !stem.arrangement)
   const twice = useMemo(() => doubled({ mode, stems }), [mode, stems])
   const guesses = useMemo(
@@ -302,7 +295,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const isFull = useSyncExternalStore(watchFull, () => document.fullscreenElement !== null)
   const toggle = (countIn = 0) => (live.playing ? bench.stop() : bench.play(countIn))
   // An editor has keys of its own for that.
-  usePlayKeys(() => toggle(), { enabled: !empty && !edited })
+  usePlayKeys(() => toggle(), { enabled: !empty && !isEditing })
 
   const menus: BarMenu[] = [
     {
@@ -349,6 +342,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         { id: 'tour', label: 'Take the tour' },
         { id: 'timing', label: 'BPM, beats and bars' },
         { id: 'line', separator: true },
+        { id: 'changes', label: 'What\'s changed' },
         { id: 'about', label: 'About' },
       ],
     },
@@ -371,7 +365,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     full: () => void (isFull ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}),
     'tour-start': () => tour.setHidden(!tour.hidden),
     timing: () => setTiming(true),
-    about: () => setAbout(true),
+    about: about.show,
+    changes: about.show,
   }
   const run = (id: string) => commands[id]?.()
   useShortcut('Ctrl+O', bench.openProject, { enabled: !loading })
@@ -380,8 +375,8 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     if (!loading && !empty) bench.save()
   })
 
-  useShortcut('n', () => setPicking(true), { enabled: !loading && !edited })
-  useShortcut('a', bench.newArrangement, { enabled: !loading && !edited && canArrange })
+  useShortcut('n', () => setPicking(true), { enabled: !loading && !isEditing })
+  useShortcut('a', bench.newArrangement, { enabled: !loading && !isEditing && canArrange })
 
   const volumeSlider = (
     <Row gap={2}>
@@ -427,14 +422,13 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         bench.edit(stem.id)
       }}
       onEffects={() => setEffects(stem.id)}
-      onLength={() => setMeasured(stem.id)}
       saving={savingFor(stem.id, 'Save as ')}
     />
   )
   const stemRows = (
     <>
       {empty && (
-        <Text>{loading ? 'Loading...' : 'Drop audio files or a saved project here, or add them with the button. No files? Press N to make a loop. Nothing is uploaded.'}</Text>
+        <Text>{loading ? 'Loading...' : 'Drop audio files or a saved project here, or add them with the button. Edit > Create loop from audio cuts parts out of a longer recording. No files? Press N to make a loop. Nothing is uploaded.'}</Text>
       )}
       {tree.flatMap(({ stem, inside }) => {
         const isOpen = !folded.has(stem.id)
@@ -547,7 +541,22 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onDone={() => bench.edit(null)}
     />
   )
-  const editor = arranger || edited?.pattern && (
+  const wholeFile = cutFrom && stems.find((stem) => !isMade(stem) && !isCut(stem) && assetOf(stem) === assetOf(cutFrom))
+  const cutter = cutFrom && (
+    <AudioEditor
+      key={assetOf(cutFrom)} bench={bench.bench} stem={cutFrom} playing={live.playing} loading={loading} transport={bench.transport}
+      onPlay={() => toggle()} onLoad={bench.loadFile} onCutting={bench.setCutting} onBpm={(next) => bench.change({ bpm: next })}
+      onCreate={(from, length) => bench.createCut(cutFrom.id, from, length)} onMove={bench.moveCut}
+      onRename={(id, next) => bench.changeStem(id, { name: next })}
+      onRemove={(id) => {
+        const [used] = arrangementsWith(bench.bench, id)
+        if (used) setRemoving({ id, from: used.id })
+        else bench.removeStem(id)
+      }}
+      onWhole={wholeFile && (() => setMeasured(wholeFile.id))} onDone={() => bench.edit(null)}
+    />
+  )
+  const editor = cutter || arranger || edited?.pattern && (
     <LoopEditor
       key={edited.id} bench={bench.bench} stem={edited} pattern={edited.pattern} playing={live.playing} countIn={live.countIn} loading={loading}
       withOthers={bench.withOthers} onWithOthers={bench.setWithOthers}
@@ -558,7 +567,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onCuts={(cuts) => bench.changeStem(edited.id, cuts)} onShare={() => bench.shareEffects(edited.id)} onHold={bench.holdNote}
       onDone={() => bench.edit(null)}
       onTry={bench.tryNotes} onTryNote={(pattern, note) => bench.tryNote(pattern, note, bench.bench)}
-      sounds={stems.filter(({ id }) => id !== edited.id).map((stem) => ({ id: stem.id, name: stemLabel(stem) }))} onLoad={bench.loadSource} startWithTone={withTone}
+      sounds={stems.filter((stem) => stem.id !== edited.id && !isCut(stem)).map((stem) => ({ id: stem.id, name: stemLabel(stem) }))} onLoad={bench.loadSource} startWithTone={withTone}
     />
   )
 
@@ -658,10 +667,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         onSelect={() => setTiming(false)} onClose={() => setTiming(false)}
       />
       <ThemesDialog open={themes} onClose={() => setThemes(false)} colours={colours} />
-      <Dialog
-        open={about} title="About" message={ABOUT} buttons={CLOSE}
-        onSelect={() => setAbout(false)} onClose={() => setAbout(false)}
-      />
+      <AboutDialog open={about.open} onClose={about.close} />
     </Column>
   )
 }

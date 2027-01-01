@@ -1,5 +1,6 @@
 import { activeFilters, echoDamping, echoRepeats, FILTER_Q, reverbImpulse, type FilterKind, type Room, type Stereo } from '../effects/effects.ts'
 import { clickTrack } from '../effects/click.ts'
+import { sliceLoop } from '../effects/slice.ts'
 import { tailRing } from '../effects/tail.ts'
 import { barGate, concerns, playedStems, resolvePlayed, ringBars, type PlayedStem } from '../model/arrangement.ts'
 import { activeStates, direct, NO_DIRECTION, pruneDirection, resolveMix, resolveSection, type Direction } from '../model/director.ts'
@@ -174,6 +175,8 @@ interface Loaded {
   isApart: boolean
   /** The tail as it was taken off last, for a loop of this many seconds. */
   cut?: { seconds: number; ring: AudioBuffer | null }
+  /** The loops that stems cut out of it, by where and how long they are. */
+  slices?: Map<string, Loaded>
 }
 
 /** Everything a voice plays, worked out before it is known when. */
@@ -450,7 +453,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return cut
   }
 
-  const barsKey = ({ track, bars }: PlayedStem) => JSON.stringify([bars ?? 0, track && track.bars.length < track.of ? [track.bars, track.of] : 0])
+  const barsKey = ({ track, bars, from }: PlayedStem) => JSON.stringify([bars ?? 0, from ?? null, track && track.bars.length < track.of ? [track.bars, track.of] : 0])
 
   /** A loop that is 1 in some of its bars and 0 in the others. */
   function gateFor(playing: Cue, bars: readonly number[], of: number): Round {
@@ -494,8 +497,34 @@ export function createEngine(options: EngineOptions = {}): Engine {
     return ring
   }
 
+  const sliceKey = (playing: Cue, { from, bars = 1 }: PlayedStem) => `${from}/${bars * barSeconds(playing)}`
+
+  /** The audio of a stem: all of its asset, or the loop that is cut out of it. */
+  function audioOf(playing: Cue, stem: PlayedStem): Loaded | undefined {
+    const all = audio.get(stem.assetId)
+    const { from, bars = 1 } = stem
+    if (!all || from === undefined) return all
+    const key = sliceKey(playing, stem)
+    all.slices ??= new Map()
+    const known = all.slices.get(key)
+    if (known) return known
+    const { buffer } = all
+    const sides = sliceLoop(Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel)), buffer.sampleRate, from, bars * barSeconds(playing))
+    const slice = context.createBuffer(sides.length, (sides[0] as Float32Array).length, buffer.sampleRate)
+    sides.forEach((data, channel) => slice.copyToChannel(data, channel))
+    const made: Loaded = { buffer: slice, ring: null, isApart: true }
+    all.slices.set(key, made)
+    return made
+  }
+
+  /** After an edit: forgets the loops that no stem has any more. */
+  function dropSlices(playing: Cue) {
+    const used = new Set(played.map((stem) => `${stem.assetId}\n${sliceKey(playing, stem)}`))
+    for (const [id, { slices }] of audio) for (const key of [...(slices?.keys() ?? [])]) if (!used.has(`${id}\n${key}`)) slices?.delete(key)
+  }
+
   function prepareSound(playing: Cue, stem: PlayedStem): Sound | null {
-    const loaded = audio.get(stem.assetId)
+    const loaded = audioOf(playing, stem)
     if (!loaded) return null
     const beat = beatSeconds(playing)
     const { track } = stem
@@ -984,6 +1013,7 @@ export function createEngine(options: EngineOptions = {}): Engine {
         follow(() => ({ at: time, fade: EDIT_FADE }))
         syncVoices()
       }
+      dropSlices(next)
       notify()
     },
 
