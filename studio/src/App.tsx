@@ -645,6 +645,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       <EffectsDialog
         stem={effected} onClose={() => setEffects(null)}
         onEffects={(change) => effected && bench.changeStem(effected.id, withEffects(effected, change))}
+        onPattern={(pattern) => effected && bench.changeStem(effected.id, { pattern })}
         onCuts={(cuts) => effected && bench.changeStem(effected.id, cuts)} onShare={() => effected && bench.shareEffects(effected.id)}
         onVolume={effected && (effected.plays === 'always' || isInArea(effected.plays)) && arrangementsWith(bench.bench, effected.id).length > 0 ? (next) => bench.changeStem(effected.id, { volume: next }) : undefined}
       />

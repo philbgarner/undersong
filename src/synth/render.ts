@@ -5,7 +5,7 @@ import { barSeconds, beatSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
 import { loopEcho, loopReverb } from './arrangement.ts'
 import { chordAbove } from './chords.ts'
-import { patternSeconds, patternSteps, validatePattern } from './pattern.ts'
+import { hasSend, patternSeconds, patternSteps, validatePattern } from './pattern.ts'
 import { readTable, toneTable } from './tone.ts'
 import type { Drum, Instrument, Note, Pattern, Wave } from './types.ts'
 
@@ -254,13 +254,14 @@ function addPart(target: Stereo, at: number, sound: Stereo, first: number, count
 }
 
 /** Puts echo and reverb on. In a loop, they ring on from its end into its start. */
-function finish({ dry, toEcho, toReverb }: Buses, { echo: repeats, reverb: room }: Pattern, grid: Grid, sampleRate: number, isLoop: boolean): Stereo {
+function finish({ dry, toEcho, toReverb }: Buses, pattern: Pattern, grid: Grid, sampleRate: number, isLoop: boolean): Stereo {
+  const { echo: repeats, reverb: room } = pattern
   const wet: { amount: number; sides: readonly Float32Array[] }[] = []
-  if (repeats.amount > 0) {
+  if (hasSend(pattern, 'echo')) {
     const seconds = repeats.beats * beatSeconds(grid)
     wet.push({ amount: repeats.amount, sides: toEcho.map((side) => (isLoop ? loopEcho : echo)(side, sampleRate, seconds, repeats.repeat)) })
   }
-  if (room.amount > 0) {
+  if (hasSend(pattern, 'reverb')) {
     const middle = toReverb[0].map((value, i) => (value + (toReverb[1][i] as number)) / 2)
     wet.push({ amount: room.amount, sides: (isLoop ? loopReverb : reverb)(middle, sampleRate, room) })
   }
@@ -296,13 +297,14 @@ function placeNotes(pattern: Pattern, grid: Grid, sampleRate: number): Placed[] 
   })
 }
 
-function emptyBuses({ echo: repeats, reverb: room, drums }: Pattern, frames: number): Buses {
+function emptyBuses(pattern: Pattern, frames: number): Buses {
+  const { drums } = pattern
   const silence = (): Stereo => [new Float32Array(frames), new Float32Array(frames)]
   const dry = silence()
   return {
     dry,
-    toEcho: repeats.amount > 0 && drums?.some((drum) => drum.echo !== 1) ? silence() : dry,
-    toReverb: room.amount > 0 && drums?.some((drum) => drum.reverb !== 1) ? silence() : dry,
+    toEcho: hasSend(pattern, 'echo') && drums?.some((drum) => drum.echo !== 1) ? silence() : dry,
+    toReverb: hasSend(pattern, 'reverb') && drums?.some((drum) => drum.reverb !== 1) ? silence() : dry,
   }
 }
 
@@ -341,7 +343,7 @@ export function renderWithTail(pattern: Pattern, grid: Grid, sampleRate: number)
   const { echo: repeats, reverb: room } = pattern
   const frames = Math.ceil(patternSeconds(pattern, grid) * sampleRate - 1e-3)
   const dry = notes.reduce((end, { sound, start }) => Math.max(end, Math.round(start) + sound[0].length), frames)
-  const wet = Math.max(repeats.amount > 0 ? repeats.beats * beatSeconds(grid) * echoRepeats(repeats.repeat) : 0, room.amount > 0 ? room.seconds : 0)
+  const wet = Math.max(hasSend(pattern, 'echo') ? repeats.beats * beatSeconds(grid) * echoRepeats(repeats.repeat) : 0, hasSend(pattern, 'reverb') ? room.seconds : 0)
   const buses = emptyBuses(pattern, dry + Math.ceil(wet * sampleRate))
   for (const note of notes) addNote(buses, note, Math.round(note.start), 0, note.sound[0].length)
   return withoutSilence(finish(buses, pattern, grid, sampleRate, false), frames)

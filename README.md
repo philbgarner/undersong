@@ -114,7 +114,8 @@ const file = await encodeLoop(sound, 4 * OPUS_RATE)                          // 
 - `copyNotes` takes the notes and chords between two steps. `placeClip` says where they would go, and `pasteNotes` puts them there, also into another loop.
 - `notesInBox`, `moveNotes`, `resizeNotes`, `removeNotes` and `copySelected` work on some notes at once, for an editor where notes can be selected.
 - `setKey` takes one of the `SCALES`, from pentatonic to whole tone.
-- A pattern has an `echo` and a `reverb` like a stem, but they are in its sound. `setDrumSend` says how much of each a drum gets of that.
+- A pattern has an `echo` and a `reverb` like a stem, but they are in its sound. In a kit, `setDrumSend` sets
+  how much of one drum goes into each, from 0 to 1, and leaves the others as they sound.
 - `setNoteEffect` gives one note what trackers have: a slide, arpeggio, vibrato, retrigger, volume slide, note cut or note delay.
   `NOTE_EFFECTS` has the limits of each.
 - `cutTone` makes a wave out of some milliseconds of any sound. An instrument with that `tone` and the wave `'own'` plays every note with it.

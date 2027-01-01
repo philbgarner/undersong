@@ -4,6 +4,7 @@ import { Button, Column, Dropdown, Label, Row, Scroll } from 'atomic-tui/react'
 import {
   DEFAULT_ECHO, DEFAULT_REVERB, ECHO_REPEAT_MAX, FILTER_HERTZ, REVERB_SECONDS, REVERB_SIZE, REVERB_TONE, ROOMS, type Echo, type Filters, type Reverb,
 } from '../../src/index.ts'
+import { PRESETS, withOwnSends, type Pattern } from '../../src/synth/index.ts'
 import { LABEL_STYLE, plateRows, Plates, type PlateItem } from './hardware.tsx'
 import { hertz, percent } from './sound.ts'
 import { across, Knob, KNOB_ROWS } from './Turnable.tsx'
@@ -26,6 +27,37 @@ const highFormat = (value: number) => (value >= FILTER_HERTZ.max ? 'off' : hertz
 /** One for a list, then a knob with its label and its value, and the frame. */
 const plateHeight = (knobRows: number) => 1 + knobRows + 2 + 2
 
+export interface KitSends {
+  pattern: Pattern
+  /** The one whose amounts are shown. */
+  drum: number
+  onDrum(drum: number): void
+  onSend(kind: 'echo' | 'reverb', amount: number): void
+}
+
+/** How much of one drum goes into the echo and the reverb. */
+function drumPlate({ pattern, drum, onDrum, onSend }: KitSends, knobRows: number): PlateItem {
+  // A kit from before can have an amount for all drums as well.
+  const drums = withOwnSends(pattern).drums ?? []
+  const preset = PRESETS.find(({ id }) => id === pattern.preset)?.sound.drums?.[drum]
+  return {
+    title: 'Drum', inside: across(2),
+    content: (
+      <Column>
+        <Dropdown width={13} items={drums.map(({ name }, i) => ({ id: `${i}`, label: name }))} value={`${drum}`} onChange={(id) => onDrum(Number(id))} />
+        <Row gap={1}>
+          {([['echo', 'Echo'], ['reverb', 'Reverb']] as const).map(([kind, label]) => (
+            <Knob
+              key={kind} rows={knobRows} name={`${label} of ${drums[drum]?.name}`} label={label} min={0} max={1} step={0.01} value={drums[drum]?.[kind] ?? 0} format={percent}
+              start={preset?.[kind] ?? 0} onChange={(amount) => onSend(kind, amount)}
+            />
+          ))}
+        </Row>
+      </Column>
+    ),
+  }
+}
+
 export interface EffectControlsProps {
   echo: Echo
   reverb: Reverb
@@ -34,8 +66,8 @@ export interface EffectControlsProps {
   room: number
   /** The rows there are: it scrolls if it needs more. */
   rows: number
-  /** What else is set in the same place, before these. */
-  before?: ((knobRows: number) => PlateItem) | undefined
+  /** Of a drum kit, where each drum has amounts of its own in place of those of the loop. */
+  kit?: KitSends | undefined
   /** `setting` is the same for changes that belong together. */
   onEcho(echo: Echo, setting: string): void
   onReverb(reverb: Reverb, setting: string): void
@@ -44,12 +76,12 @@ export interface EffectControlsProps {
   onShare(): void
 }
 
-export function EffectControls({ echo, reverb, cuts, room, rows, before, onEcho, onReverb, onCuts, onShare }: EffectControlsProps) {
+export function EffectControls({ echo, reverb, cuts, room, rows, kit, onEcho, onReverb, onCuts, onShare }: EffectControlsProps) {
   // One from a project that was edited by hand is offered too.
   const known = TIMES.some(({ beats }) => beats === echo.beats) ? TIMES : [...TIMES, { beats: echo.beats, label: `${echo.beats} beats` }]
   const kind = ROOMS.find(({ room: one }) => one.seconds === reverb.seconds && one.size === reverb.size && one.tone === reverb.tone)
   const makeItems = (knobRows: number): PlateItem[] => [
-    ...(before ? [before(knobRows)] : []),
+    ...(kit ? [drumPlate(kit, knobRows)] : []),
     {
       title: 'Echo', inside: across(2) + 3,
       content: (
@@ -59,7 +91,7 @@ export function EffectControls({ echo, reverb, cuts, room, rows, before, onEcho,
             <Dropdown width={15} items={known.map(({ beats, label }) => ({ id: `${beats}`, label }))} value={`${echo.beats}`} onChange={(id) => onEcho({ ...echo, beats: Number(id) }, 'beats')} />
           </Row>
           <Row gap={1}>
-            <Knob rows={knobRows} name="Echo" label="Amount" min={0} max={1} step={0.01} value={echo.amount} format={percent} start={DEFAULT_ECHO.amount} onChange={(amount) => onEcho({ ...echo, amount }, 'amount')} />
+            {!kit && <Knob rows={knobRows} name="Echo" label="Amount" min={0} max={1} step={0.01} value={echo.amount} format={percent} start={DEFAULT_ECHO.amount} onChange={(amount) => onEcho({ ...echo, amount }, 'amount')} />}
             <Knob
               rows={knobRows} name="Echo Feedback" label="Feedback" min={0} max={ECHO_REPEAT_MAX} step={0.01} value={echo.repeat} format={percent} start={DEFAULT_ECHO.repeat}
               onChange={(repeat) => onEcho({ ...echo, repeat }, 'repeat')}
@@ -81,7 +113,7 @@ export function EffectControls({ echo, reverb, cuts, room, rows, before, onEcho,
             <Button onClick={onShare}>For all stems</Button>
           </Row>
           <Row gap={1}>
-            <Knob rows={knobRows} name="Reverb" label="Amount" min={0} max={1} step={0.01} value={reverb.amount} format={percent} start={DEFAULT_REVERB.amount} onChange={(amount) => onReverb({ ...reverb, amount }, 'amount')} />
+            {!kit && <Knob rows={knobRows} name="Reverb" label="Amount" min={0} max={1} step={0.01} value={reverb.amount} format={percent} start={DEFAULT_REVERB.amount} onChange={(amount) => onReverb({ ...reverb, amount }, 'amount')} />}
             <Knob rows={knobRows} name="Reverb Length" label="Length" {...REVERB_SECONDS} step={0.1} value={reverb.seconds} format={seconds} start={DEFAULT_REVERB.seconds} onChange={(next) => onReverb({ ...reverb, seconds: next }, 'seconds')} />
             <Knob rows={knobRows} name="Reverb Size" label="Size" {...REVERB_SIZE} step={0.05} value={reverb.size} format={times} start={DEFAULT_REVERB.size} onChange={(size) => onReverb({ ...reverb, size }, 'size')} />
             <Knob rows={knobRows} name="Reverb Brightness" label="Bright" {...REVERB_TONE} step={0.01} value={reverb.tone} format={percent} start={DEFAULT_REVERB.tone} onChange={(tone) => onReverb({ ...reverb, tone }, 'tone')} />

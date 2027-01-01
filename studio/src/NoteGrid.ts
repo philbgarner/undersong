@@ -4,6 +4,7 @@ import { controlComponent } from 'atomic-tui/react'
 import type { Note, NoteSpot } from '../../src/synth/index.ts'
 import { EFFECT_ITEMS } from './noteEffectItems.ts'
 import { createNoteTip } from './noteTip.ts'
+import { keyShades } from './shades.ts'
 import { SOFT } from './sound.ts'
 
 export interface GridRow {
@@ -11,8 +12,10 @@ export interface GridRow {
   label: string
   /** The first note of the scale, to find one's way by. */
   isRoot: boolean
-  /** Not in the scale: shaded. */
+  /** Not in the scale: its name is dim. */
   isOutside?: boolean
+  /** The colour of its key on a piano, which shades the row. Left out: no shade. */
+  key?: 'black' | 'white'
 }
 
 /** Where in the grid something happened. `shift`: the Shift key was down, or it was the right mouse button. */
@@ -82,8 +85,8 @@ interface NoteGridStyle {
   soft: Color
   /** The sign of an effect, on a note. */
   sign: Color
-  /** Mixed in behind the rows that aren't in the scale. */
-  outside: Color
+  /** Mixed in behind the rows of black and of white keys, and how much. */
+  keys: Readonly<Record<'black' | 'white', { color: Color; share: number }>>
   chosen: Color
   ghost: Color
   cursor: Color
@@ -93,7 +96,8 @@ type View = ControlView<NoteGridProps, NoteGridState, NoteGridStyle>
 export const GRID_LABEL = 9
 /** How much of its colour is behind the steps a ghost takes. */
 const GHOST_AREA = 0.15
-const OUTSIDE_AREA = 0.4
+/** How much of its colour is behind every other bar, and where the keys are shaded too. */
+const STRIPE = { plain: 0.7, keys: 0.3 }
 
 const labelOf = ({ labelCols = GRID_LABEL }: NoteGridProps) => labelCols
 
@@ -161,22 +165,23 @@ function paint(c: View, painter: CellPainter) {
   const { style } = c
   const names = labelOf(c.props)
   const chosen = new Set(c.props.chosen?.map(({ step, pitch }) => `${step}/${pitch}`))
-  rows.forEach(({ pitch, label, isRoot, isOutside }, y) => {
+  rows.forEach(({ pitch, label, isRoot, isOutside, key }, y) => {
     const isOver = y === c.state.over
     if (isOver) painter.fill(0, y, names, 1, ' ', { bg: style.over })
     painter.text(0, y, label.slice(0, names - 1), { fg: isRoot ? style.root : isOver ? style.overText : isOutside ? style.beat : style.text, ...(isOver ? { bg: style.over } : {}) })
     // Over the shade of the frame, which goes on in it.
     const behindOf = (x: number, isStriped: boolean) => {
       const plain = painter.get(x, y)?.bg ?? style.stripe
-      const striped = isStriped ? mixColor(plain, style.stripe, 0.7) : plain
-      return isOutside ? mixColor(striped, style.outside, OUTSIDE_AREA) : striped
+      const shade = key && style.keys[key]
+      const shaded = shade ? mixColor(plain, shade.color, shade.share) : plain
+      return isStriped ? mixColor(shaded, style.stripe, key ? STRIPE.keys : STRIPE.plain) : shaded
     }
     for (let step = from; step < to; step++) {
       const x = names + (step - from) * cell
       const glyph = step % stepsPerBar === 0 ? '│' : step % stepsPerBeat === 0 ? '┊' : '·'
       const fg = step % stepsPerBar === 0 ? style.bar : step % stepsPerBeat === 0 ? style.beat : style.empty
       const isStriped = Math.floor(step / stepsPerBar) % 2 === 1
-      const behind = isOver ? { bg: style.over } : isStriped || isOutside ? { bg: behindOf(x, isStriped) } : {}
+      const behind = isOver ? { bg: style.over } : isStriped || key ? { bg: behindOf(x, isStriped) } : {}
       painter.put(x, y, glyph, { fg, ...behind })
       if (cell > 1) painter.fill(x + 1, y, cell - 1, 1, ' ', behind)
     }
@@ -233,7 +238,7 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
   name: 'noteGrid',
   init: () => ({ col: 0, row: 0, over: null, tip: null }),
   style: ({ colors }) => ({
-    text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim, sign: colors.surface, ghost: colors.accent, outside: colors.pressed, chosen: colors.accent,
+    text: colors.text, root: colors.accent, empty: colors.pressed, stripe: colors.surfaceRaised, over: colors.hover, overText: colors.textStrong, beat: colors.textDim, bar: colors.text, note: colors.good, soft: colors.textDim, sign: colors.surface, ghost: colors.accent, keys: keyShades(colors.surface), chosen: colors.accent,
     cursor: colors.accent,
   }),
   measure: ({ props }) => ({ cols: labelOf(props) + (props.to - props.from) * props.cell, rows: props.rows.length }),

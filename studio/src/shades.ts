@@ -34,6 +34,12 @@ export function vignetteOf(surface: Color, raised: Color): { middle: Color; corn
     : { middle: mixColor(surface, '#ffffff', 0.6), corner: mixColor(raised, '#000000', 0.07) }
 }
 
+/** What to mix into a background for the rows of black and of white keys. */
+export const keyShades = (surface: Color): Record<'black' | 'white', { color: Color; share: number }> =>
+  isDark(surface)
+    ? { black: { color: rgb(0, 0, 0), share: 0.5 }, white: { color: rgb(255, 255, 255), share: 0.14 } }
+    : { black: { color: rgb(0, 0, 0), share: 0.18 }, white: { color: rgb(255, 255, 255), share: 0.55 } }
+
 const LEVELS = 48
 const ramps = new Map<string, Color[]>()
 

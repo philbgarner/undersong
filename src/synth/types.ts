@@ -73,7 +73,7 @@ export interface Drum {
   /** As a MIDI note number. */
   pitch: number
   instrument: Instrument
-  /** How much of it goes into the echo and the reverb of its loop, from 0 to 1. */
+  /** How much of it goes into the echo and the reverb of its loop, from 0 to 1. The amounts of the loop are for all drums on top of that. */
   echo: number
   reverb: number
 }

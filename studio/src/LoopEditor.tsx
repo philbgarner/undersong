@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ListItem } from 'atomic-tui'
 import {
-  Button, Checkbox, Column, Dropdown, Label, RadioGroup, Row, Spacer, Tab, Tabs, TextField, useGrid, useShortcut, useTheme,
+  Button, Checkbox, Dropdown, Label, RadioGroup, Row, Spacer, Tab, Tabs, TextField, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import type { Filters } from '../../src/index.ts'
 import {
@@ -27,7 +27,7 @@ import { setClick, useStep, type Transport } from './useBench.ts'
 import { useRecorder } from './useRecorder.ts'
 import { useHistory } from './useHistory.ts'
 import { useStored } from './useStored.ts'
-import { across, BeforeTurn, Fader, Knob, KNOB_ROWS } from './Turnable.tsx'
+import { BeforeTurn, Fader, KNOB_ROWS } from './Turnable.tsx'
 
 const OCTAVE = 12
 /** The most columns for one step: wider ones are harder to read. */
@@ -78,7 +78,7 @@ function rowsOf(pattern: Pattern, all: boolean, more: readonly Note[] = []): Gri
   const used = new Set([...pattern.notes, ...more].map(({ pitch }) => pitch))
   return Array.from({ length: PITCH_MAX + 1 }, (_, pitch) => pitch)
     .filter((pitch) => all || isInScale(pattern, pitch) || used.has(pitch))
-    .map((pitch) => ({ pitch, label: pitchName(pitch), isRoot: pitch % OCTAVE === pattern.root, isOutside: !isInScale(pattern, pitch) }))
+    .map((pitch) => ({ pitch, label: pitchName(pitch), isRoot: pitch % OCTAVE === pattern.root, isOutside: !isInScale(pattern, pitch), key: pitchName(pitch).includes('#') ? 'black' : 'white' }))
 }
 
 /** The lowest pitch to show at first. */
@@ -635,24 +635,6 @@ export function LoopEditor(props: LoopEditorProps) {
   const knobRows = tabRows === synthMost ? KNOB_ROWS.big : KNOB_ROWS.small
   const drumPicker = isDrums && <Dropdown width={13} items={drumItems} value={`${drum}`} onChange={(id) => setDrum(Number(id))} />
 
-  const drumSends = drums && ((rows: number) => ({
-    title: 'Drum', inside: across(2),
-    content: (
-      <Column>
-        {drumPicker}
-        <Row gap={1}>
-          {([['echo', 'Echo'], ['reverb', 'Reverb']] as const).map(([kind, label]) => (
-            <Knob
-              key={kind} rows={rows} name={`${label} of ${drums[drum]?.name}`} label={label} min={0} max={1} step={0.01} value={drums[drum]?.[kind] ?? 1} format={percent}
-              start={PRESETS.find(({ id }) => id === pattern.preset)?.sound.drums?.[drum]?.[kind] ?? 1}
-              onChange={(amount) => change(setDrumSend(pattern, drum, { [kind]: amount }), `send-${kind}-${drum}`)}
-            />
-          ))}
-        </Row>
-      </Column>
-    ),
-  }))
-
   const tools = (
     <>
       <Button style={tool === 'pencil' ? active : undefined} onClick={() => setMouse('pencil')}>{compact ? ' Pencil ' : ' Pencil (B) '}</Button>
@@ -778,7 +760,8 @@ export function LoopEditor(props: LoopEditorProps) {
           </Tab>
           <Tab id="effects" label=" Effects ">
             <EffectControls
-              echo={pattern.echo} reverb={pattern.reverb} cuts={stem} room={inside} rows={tabRows - TAB_HEAD + 1} before={drumSends}
+              echo={pattern.echo} reverb={pattern.reverb} cuts={stem} room={inside} rows={tabRows - TAB_HEAD + 1}
+              kit={isDrums ? { pattern, drum, onDrum: setDrum, onSend: (kind, amount) => change(setDrumSend(pattern, drum, { [kind]: amount }), `send-${kind}-${drum}`) } : undefined}
               onEcho={(echo, setting) => change({ ...pattern, echo }, `echo-${setting}`)} onReverb={(reverb, setting) => change({ ...pattern, reverb }, `reverb-${setting}`)}
               onCuts={props.onCuts} onShare={props.onShare}
             />

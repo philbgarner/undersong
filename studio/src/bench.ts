@@ -1,6 +1,6 @@
 // The bench is simpler than a cue: every stem plays always, never, only as a part of arrangements, while the player is in one
 // area, or while the player isn't. An area either adds its stems to the others, or its stems take the place of what played.
-import { patternSeconds, PRESETS, removeTrack, usedStems, type Arrangement, type Pattern } from '../../src/synth/index.ts'
+import { hasSend, patternSeconds, PRESETS, removeTrack, usedStems, type Arrangement, type Pattern } from '../../src/synth/index.ts'
 import {
   addRule, addSection, addState, addStem, createCue, DEFAULT_ECHO, DEFAULT_REVERB, FILTER_HERTZ, fitLength, parseProject, serializeProject, uniqueFileName, uniqueId, type Cue,
   type Echo, type Filters, type Project, type Quantize, type Reverb, type Stem,
@@ -140,7 +140,12 @@ const filtersOf = ({ lowCut = FILTER_HERTZ.min, highCut = FILTER_HERTZ.max }: { 
   ...(highCut < FILTER_HERTZ.max ? { highCut } : {}),
 })
 
-export const hasEffects = (stem: BenchStem) => Object.values(effectsOf(stem)).some(({ amount }) => amount > 0) || Object.keys(filtersOf(stem)).length > 0
+const hasWet = (stem: BenchStem) => {
+  const { pattern } = stem
+  return pattern ? hasSend(pattern, 'echo') || hasSend(pattern, 'reverb') : Object.values(effectsOf(stem)).some(({ amount }) => amount > 0)
+}
+
+export const hasEffects = (stem: BenchStem) => hasWet(stem) || Object.keys(filtersOf(stem)).length > 0
 
 /**
  * The arrangement as the engine plays it: a stem of an area is heard in it only while that area is on, or only while it isn't, and one that

@@ -65,9 +65,25 @@ export function changeInstrument(pattern: Pattern, change: Partial<Instrument>, 
   return pattern.instrument ? { ...pattern, instrument: { ...pattern.instrument, ...change } } : pattern
 }
 
-/** How much of one drum of a kit goes into the echo and the reverb. */
-export const setDrumSend = (pattern: Pattern, drum: number, change: Partial<Pick<Drum, 'echo' | 'reverb'>>): Pattern =>
-  pattern.drums ? { ...pattern, drums: pattern.drums.map((one, i) => (i === drum ? { ...one, ...change } : one)) } : pattern
+/** The same sound, but each drum of a kit says by itself how much of it goes into the echo and the reverb: the kit lets all of that through. */
+export function withOwnSends(pattern: Pattern): Pattern {
+  const { drums, echo, reverb } = pattern
+  if (!drums || (echo.amount === 1 && reverb.amount === 1)) return pattern
+  return {
+    ...pattern, echo: { ...echo, amount: 1 }, reverb: { ...reverb, amount: 1 },
+    drums: drums.map((drum) => ({ ...drum, echo: drum.echo * echo.amount, reverb: drum.reverb * reverb.amount })),
+  }
+}
+
+/** How much of one drum of a kit goes into the echo and the reverb, whatever the kit had for all of them. The others sound as before. */
+export function setDrumSend(pattern: Pattern, drum: number, change: Partial<Pick<Drum, 'echo' | 'reverb'>>): Pattern {
+  const own = withOwnSends(pattern)
+  return own.drums ? { ...own, drums: own.drums.map((one, i) => (i === drum ? { ...one, ...change } : one)) } : pattern
+}
+
+/** Whether anything goes into the echo or the reverb of a pattern. */
+export const hasSend = (pattern: Pattern, kind: 'echo' | 'reverb'): boolean =>
+  pattern[kind].amount > 0 && (pattern.drums?.some((drum) => drum[kind] > 0) ?? true)
 
 /** The note that sounds there, also when it began before. */
 export const noteAt = ({ notes }: Pattern, step: number, pitch: number): Note | undefined =>

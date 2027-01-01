@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { addRule, DEFAULT_ECHO, DEFAULT_REVERB, parseProject, serializeProject, heardSounds, validateCue } from '../../src/index.ts'
-import { createArrangement, createPattern, setHeard } from '../../src/synth/index.ts'
+import { createArrangement, createPattern, PRESETS, setHeard } from '../../src/synth/index.ts'
 import { arrangementsWith, doubled, effectsOf, shareEffects, withLoopBars, withCopy, withoutStem } from './bench.ts'
 import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemTree, stemLabel, stemSource, withDurations, type Bench, type BenchStem, type Plays } from './bench.ts'
 
@@ -213,9 +213,9 @@ it('saves the filters of a stem, and only those that take something away', () =>
 it('gives every stem the same echo and room, but not the same amount', () => {
   const base = { duration: 8, volume: 1, plays: 'always' as const, reverb: DEFAULT_REVERB }
   const file = { ...base, id: 'a', name: 'a', echo: { amount: 0.5, beats: 0.25, repeat: 0.7 } }
-  const loop = { ...base, id: 'b', name: 'b', echo: DEFAULT_ECHO, pattern: createPattern(undefined, {}) }
+  const loop = { ...base, id: 'b', name: 'b', echo: DEFAULT_ECHO, pattern: createPattern(PRESETS.find(({ id }) => id === 'pad'), {}) }
   const [, other] = shareEffects({ ...EMPTY_BENCH, stems: [file, loop] }, 'a').stems
-  expect(effectsOf(other!)).toEqual({ echo: { amount: 0, beats: 0.25, repeat: 0.7 }, reverb: { ...DEFAULT_REVERB, amount: 0.12 } })
+  expect(effectsOf(other!)).toEqual({ echo: { amount: 0, beats: 0.25, repeat: 0.7 }, reverb: { ...DEFAULT_REVERB, amount: 0.55 } })
   // A loop has them in its own sound, and only there.
   expect(other!.echo).toBe(DEFAULT_ECHO)
 })

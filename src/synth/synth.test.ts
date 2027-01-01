@@ -6,7 +6,7 @@ import {
   chordAt, chordName, cutTone, fillChords, progressionsFor, setChord, startChords, toneWave, writeChords,
   createPattern, isInScale, noteAt, patternSeconds, pitchName, PRESETS, putNote, removeNote, renderNote, renderPattern, setBars, setKey,
   NOTE_EFFECT_KINDS, NOTE_EFFECTS, renderPatternNote, setNoteEffect, setStepsPerBeat, validatePattern, withPreset, type Note, type NoteEffect,
-  type NoteEffectKind, type Pattern, renderRounds, renderWithTail, setDrumSend, wavFile
+  type NoteEffectKind, type Pattern, renderRounds, renderWithTail, setDrumSend, wavFile, hasSend, withOwnSends,
 } from './index.ts'
 
 const RATE = 48000
@@ -374,11 +374,36 @@ describe('the first time around', () => {
 
   it('sends only as much of a drum into the effects as it says', () => {
     const kit = createPattern(PRESETS.find(({ id }) => id === 'drums'), { bars: 1, reverb: { amount: 1, seconds: 2, size: 1, tone: 0.7 } })
-    const hit = putNote(kit, { step: 0, length: 1, pitch: 2, volume: 1 })
+    const hit = putNote(setDrumSend(kit, 2, { reverb: 1 }), { step: 0, length: 1, pitch: 2, volume: 1 })
     const tail = (pattern: Pattern) => loud(renderPattern(pattern, at, RATE)[0], 4000, 8000)
     expect(tail(hit)).toBeGreaterThan(0.005)
     expect(tail(setDrumSend(hit, 2, { reverb: 0 }))).toBeLessThan(1e-6)
     expect(tail(setDrumSend(hit, 1, { reverb: 0 }))).toBeCloseTo(tail(hit), 6)
+  })
+
+  it('sounds the same when the drums of an older kit get amounts of their own', () => {
+    const preset = PRESETS.find(({ id }) => id === 'drums')!
+    const old = createPattern(preset, {
+      bars: 1, echo: { amount: 0.3, beats: 0.5, repeat: 0.4 }, reverb: { amount: 0.5, seconds: 1, size: 1, tone: 0.7 },
+      drums: preset.sound.drums!.map((drum, i) => ({ ...drum, echo: 1, reverb: i === 1 ? 0.4 : 1 })),
+    })
+    const kit = [0, 1, 3].reduce((all, pitch, i) => putNote(all, { step: i * 4, length: 1, pitch, volume: 0.6 }), old)
+    const own = withOwnSends(kit)
+    expect([own.echo.amount, own.reverb.amount, own.drums![1]!.reverb]).toEqual([1, 1, 0.2])
+    expect(validatePattern(own)).toEqual([])
+    const [before, after] = [renderPattern(kit, at, RATE)[0], renderPattern(own, at, RATE)[0]]
+    expect(before.reduce((most, value, i) => Math.max(most, Math.abs(value - after[i]!)), 0)).toBeLessThan(1e-5)
+  })
+
+  it('can put reverb on one drum of a kit without any, and leaves the others dry', () => {
+    for (const amount of [0, 1]) {
+      const kit = createPattern(PRESETS.find(({ id }) => id === 'chip-drums'), { bars: 1, reverb: { amount, seconds: 2, size: 1, tone: 0.7 } })
+      const tail = (pattern: Pattern, pitch: number) => loud(renderPattern(putNote(pattern, { step: 0, length: 1, pitch, volume: 1 }), at, RATE)[0], 4000, 8000)
+      const wet = setDrumSend(kit, 1, { reverb: 1 })
+      expect([hasSend(kit, 'reverb'), hasSend(wet, 'reverb')]).toEqual([false, true])
+      expect(tail(wet, 1)).toBeGreaterThan(0.005)
+      expect(tail(wet, 0)).toBeCloseTo(tail(kit, 0), 6)
+    }
   })
 })
 
