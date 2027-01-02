@@ -17,7 +17,7 @@ const ABOUT: RichText = [`undersong studio, version ${version}
 
 Adaptive music for web games. MIT licence.
 
-Created by GiriuDvasios (`, linkTo('https://www.youtube.com/@DRVRNOID'), `)
+Created by DRVR:NOID (`, linkTo('https://www.youtube.com/@DRVRNOID'), `)
 and philbgarner (`, linkTo('https://github.com/philbgarner/'), `)
 
 Font: IBM VGA 9x16 from the Ultimate Oldschool PC Font Pack by VileR (int10h.org), CC BY-SA 4.0.`]
