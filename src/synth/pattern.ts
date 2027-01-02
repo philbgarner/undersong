@@ -81,6 +81,26 @@ export function setDrumSend(pattern: Pattern, drum: number, change: Partial<Pick
   return own.drums ? { ...own, drums: own.drums.map((one, i) => (i === drum ? { ...one, ...change } : one)) } : pattern
 }
 
+/** Silences one drum of a kit, here and in files, or lets it be heard again. */
+export function setDrumMuted(pattern: Pattern, drum: number, isMuted: boolean): Pattern {
+  if (!pattern.drums) return pattern
+  return {
+    ...pattern,
+    drums: pattern.drums.map((one, i) => {
+      if (i !== drum) return one
+      const plain = { ...one }
+      delete plain.muted
+      return isMuted ? { ...plain, muted: true } : plain
+    }),
+  }
+}
+
+/** The kit with only these drums to be heard, whichever are muted. With none of them, the same kit as before. */
+export function soloDrums(pattern: Pattern, solo: ReadonlySet<number>): Pattern {
+  if (!pattern.drums || solo.size === 0) return pattern
+  return pattern.drums.reduce((made, _, i) => setDrumMuted(made, i, !solo.has(i)), pattern)
+}
+
 const soundOf = ({ preset }: Pattern) => PRESETS.find(({ id }) => id === preset)?.sound
 /** What was there, if that is the same: a UI can see by it that there is nothing to do. */
 const orSame = <T extends object>(before: T, after: T): T => {

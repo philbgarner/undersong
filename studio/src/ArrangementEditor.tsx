@@ -1,7 +1,7 @@
 // The screen where stems are put together into one loop: a row for each stem, a column for each bar.
 import { useMemo, useRef } from 'react'
 import type { ListItem } from 'atomic-tui'
-import { Button, Column, Dropdown, Label, Row, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
+import { Button, Column, Dropdown, Label, Row, Spacer, TextField, useShortcut } from 'atomic-tui/react'
 import {
   ARRANGEMENT_BARS_MAX, isHeard, setArrangementBars, setHeard, setTrackVolume, usedStems, type Arrangement,
 } from '../../src/synth/index.ts'
@@ -16,6 +16,7 @@ import { Below, Timeline, TIMELINE_HINT } from './Timeline.tsx'
 import type { Transport } from './useBench.ts'
 import { useHistory } from './useHistory.ts'
 import { useSpan } from './useSpan.ts'
+import { useRoom } from './windows.tsx'
 
 const BARS = [1, 2, 4, 8, 12, 16, 24, 32, 48, ARRANGEMENT_BARS_MAX]
 /** Bars are shown in groups of this many, as most music is. */
@@ -34,6 +35,8 @@ interface ArrangementEditorProps {
   onPlay(): void
   transport: Transport
   saving: Saving
+  /** A stem's name was clicked: the windows are about that one then. */
+  onSelect(id: string): void
   onDone(): void
 }
 
@@ -48,7 +51,7 @@ interface Drag {
 export function ArrangementEditor(props: ArrangementEditorProps) {
   const { bench, stem, arrangement, playing, loading } = props
   const { bars } = arrangement
-  const { cols } = useGrid()
+  const { cols } = useRoom()
   const compact = cols < ROOMY_COLS
   const { change, undo, split, canUndo } = useHistory(arrangement, props.onChange)
   const drag = useRef<Drag | null>(null)
@@ -128,7 +131,7 @@ export function ArrangementEditor(props: ArrangementEditorProps) {
         </Row>
         <Row gap={1}>
           <NoteGrid
-            rows={rows} notes={blocks} from={from} to={to} cell={cell} stepsPerBeat={1} stepsPerBar={GROUP} labelCols={labelCols} isDrums
+            rows={rows} notes={blocks} from={from} to={to} cell={cell} stepsPerBeat={1} stepsPerBar={GROUP} labelCols={labelCols} isDrums onLabel={(row) => stems[row] && props.onSelect(stems[row].id)}
             onPress={press} onDrag={move} onRelease={() => (drag.current = null)} onScrollAcross={(by) => span.scrollTo(from + by)}
           />
           <Column>

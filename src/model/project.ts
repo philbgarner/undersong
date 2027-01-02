@@ -4,7 +4,20 @@ import { validatePattern } from '../synth/pattern.ts'
 import type { Chords, Drum, Instrument, Note, NoteEffect, Pattern, PlacedChord, Tone } from '../synth/types.ts'
 import { validateCue } from './validate.ts'
 
-export const PROJECT_VERSION = 2
+export const PROJECT_VERSION = 3
+/** The oldest one that can still be read. */
+const OLDEST_VERSION = 2
+
+/** The brightness of a room until version 2, and the low-pass that now comes nearest to what was heard of it. */
+const OLD_TONES: readonly (readonly [tone: number, hertz: number])[] = [
+  [0.1, 300], [0.2, 480], [0.3, 860], [0.4, 1260], [0.55, 2200], [0.6, 2700], [0.7, 4300], [0.8, 7700], [0.9, 20_000],
+]
+function hertzOfTone(tone: number): number {
+  const next = OLD_TONES.findIndex(([one]) => one >= tone)
+  const [to, high] = OLD_TONES.at(next) as [number, number]
+  const [from, low] = OLD_TONES[Math.max(0, next - 1)] as [number, number]
+  return next <= 0 ? high : Math.round(low * (high / low) ** ((tone - from) / (to - from)))
+}
 
 /** A sound that stems use, by its id. */
 export interface Asset {
@@ -145,13 +158,14 @@ function readArrangement(from: Fields, key: string, asWhere: string): Arrangemen
 const readEcho = (from: Fields, key: string, asWhere: string): Echo => {
   const where = `${asWhere}, ${key}`
   const echo = fields(from[key], where)
-  return { amount: number(echo, 'amount', where), beats: number(echo, 'beats', where), repeat: number(echo, 'repeat', where) }
+  return { amount: number(echo, 'amount', where), beats: number(echo, 'beats', where), ...optional(echo, 'seconds', where, number), repeat: number(echo, 'repeat', where) }
 }
 
 const readReverb = (from: Fields, key: string, asWhere: string): Reverb => {
   const where = `${asWhere}, ${key}`
   const reverb = fields(from[key], where)
-  return { amount: number(reverb, 'amount', where), seconds: number(reverb, 'seconds', where), size: number(reverb, 'size', where), tone: number(reverb, 'tone', where) }
+  const highCut = reverb.highCut === undefined && reverb.tone !== undefined ? hertzOfTone(number(reverb, 'tone', where)) : number(reverb, 'highCut', where)
+  return { amount: number(reverb, 'amount', where), seconds: number(reverb, 'seconds', where), size: number(reverb, 'size', where), highCut }
 }
 
 const readStem = (from: Fields, where: string): Stem => ({
@@ -225,9 +239,14 @@ function readTone(from: Fields, key: string, where: string): Tone {
   }
 }
 
+/** Until version 2 the noise took the place of the waves, and came and went with them. */
+const withNoise = (from: Fields): Fields => (from.waves !== undefined || typeof from.noise !== 'number' ? from : {
+  ...from, waves: 1 - from.noise, noiseAttack: from.attack, noiseDecay: from.decay, noiseSustain: from.sustain, noiseRelease: from.release,
+})
+
 function readInstrument(from: Fields, key: string, where: string): Instrument {
   const place = `${where}, ${key}`
-  const instrument = fields(from[key], place)
+  const instrument = withNoise(fields(from[key], place))
   const numbers = Object.fromEntries(INSTRUMENT_NUMBERS.map((name) => [name, number(instrument, name, place)]))
   // An unknown wave is refused by validatePattern, as is an unknown scale.
   return { ...numbers, wave: text(instrument, 'wave', place), ...optional(instrument, 'tone', place, readTone) } as unknown as Instrument
@@ -239,6 +258,7 @@ const readDrum = (from: Fields, where: string): Drum => ({
   instrument: readInstrument(from, 'instrument', where),
   echo: number(from, 'echo', where),
   reverb: number(from, 'reverb', where),
+  ...(from.muted === true ? { muted: true } : {}),
 })
 
 // Unknown kinds are refused by validatePattern.
@@ -311,7 +331,7 @@ export function parseProject(json: string): Project {
   if (from.format !== 'undersong') throw new Error('This is not an undersong project')
   const version = number(from, 'version', 'The project')
   if (version > PROJECT_VERSION) throw new Error('This project was made with a newer version of undersong')
-  if (version !== PROJECT_VERSION) throw new Error('This project was made with an older version of undersong, and this one can\'t read it')
+  if (version < OLDEST_VERSION) throw new Error('This project was made with an older version of undersong, and this one can\'t read it')
   const project: Project = {
     assets: list(from, 'assets', 'The project', readAsset),
     cues: list(from, 'cues', 'The project', readCue),

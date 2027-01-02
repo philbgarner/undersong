@@ -1,11 +1,12 @@
 // The front of the synth: every setting of an instrument, after the musician's own drawing.
+import { useState } from 'react'
 import type { ListItem } from 'atomic-tui'
-import { Column, Dropdown, Label, Row, Scroll } from 'atomic-tui/react'
+import { Column, Dropdown, Label, RadioGroup, Row, Scroll } from 'atomic-tui/react'
 import { INSTRUMENT_RANGES, type Instrument, type Wave } from '../../src/synth/index.ts'
 import { envelopeLevel } from './envelope.ts'
-import { LABEL_STYLE, METAL, plateRows, Plates, useAccent, type PlateItem } from './hardware.tsx'
+import { LABEL_STYLE, METAL, plateRows, RADIO_STYLE, Plates, useAccent, type PlateItem } from './hardware.tsx'
 import { Overlay } from './Overlay.tsx'
-import { ENVELOPES, SETTINGS, type Envelope, type NumberKey } from './sound.ts'
+import { ENVELOPE_KEYS, envelopeOf, ENVELOPES, SETTINGS, withEnvelope, type Envelope, type EnvelopeOf, type NumberKey } from './sound.ts'
 import { across, Knob, UprightFader } from './Turnable.tsx'
 
 const WAVE_ITEMS: ListItem[] = [
@@ -16,6 +17,11 @@ const WAVE_ITEMS: ListItem[] = [
 ]
 const ALL_WAVES: ListItem[] = [...WAVE_ITEMS, { id: 'own', label: 'Your own sound' }]
 const SHAPE_ITEMS: ListItem[] = ENVELOPES.map(({ id, label }) => ({ id, label }))
+
+const PARTS: ListItem[] = [
+  { id: 'waves', label: 'Tone' },
+  { id: 'noise', label: 'Noise' },
+]
 
 const CURVE_ROWS = 3
 const ROW_NAME = 6
@@ -55,18 +61,17 @@ interface SynthPanelProps {
   knobRows: number
   /** Changes with the same `setting` belong together. */
   onChange(change: Partial<Instrument>, setting: string): void
-  /** A setting has come to rest. */
-  onDone(): void
-  onShape(envelope: Envelope): void
 }
 
-export function SynthPanel({ instrument, preset, room, rows, knobRows, onChange, onDone, onShape }: SynthPanelProps) {
+export function SynthPanel({ instrument, preset, room, rows, knobRows, onChange }: SynthPanelProps) {
+  /** Whose envelope is shown. */
+  const [part, setPart] = useState<EnvelopeOf>('waves')
   const needed = synthRows(room, knobRows)
   const propsOf = (key: NumberKey) => {
     const { short, name, step, byRatio, format } = SETTINGS[key]
     return {
       ...INSTRUMENT_RANGES[key], step, byRatio, format, name, label: short, value: instrument[key], start: preset?.[key],
-      onChange: (value: number) => onChange({ [key]: value }, key), onDone,
+      onChange: (value: number) => onChange({ [key]: value }, key),
     }
   }
   const knobs = (...keys: NumberKey[]) => <Row gap={1}>{keys.map((key) => <Knob key={key} rows={knobRows} {...propsOf(key)} />)}</Row>
@@ -84,25 +89,22 @@ export function SynthPanel({ instrument, preset, room, rows, knobRows, onChange,
     <Column>
       <Row gap={1}>
         <Label style={LABEL_STYLE}>Wave</Label>
-        <Dropdown width={across(3) - 5} items={instrument.tone ? ALL_WAVES : WAVE_ITEMS} value={instrument.wave} onChange={(id) => {
-          onChange({ wave: id as Wave }, 'wave')
-          onDone()
-        }} />
+        <Dropdown width={across(3) - 5} items={instrument.tone ? ALL_WAVES : WAVE_ITEMS} value={instrument.wave} onChange={(id) => onChange({ wave: id as Wave }, 'wave')} />
       </Row>
       {knobs('second', 'interval', 'detune')}
-      {knobs('metal', 'noise', 'volume')}
+      {knobs('waves', 'noise', 'volume')}
     </Column>,
     <Column>
       <Row gap={1}>
-        <Label style={LABEL_STYLE}>Shape</Label>
-        <Dropdown width={14} items={SHAPE_ITEMS} value="" placeholder="ready-made" onChange={(id) => {
+        <RadioGroup direction="row" style={RADIO_STYLE} items={PARTS} value={part} onChange={(id) => setPart(id as EnvelopeOf)} />
+        <Dropdown width={13} items={SHAPE_ITEMS} value="" placeholder="ready-made" onChange={(id) => {
           const shape = ENVELOPES.find((one) => one.id === id)
-          if (shape) onShape(shape.envelope)
+          if (shape) onChange(withEnvelope(shape.envelope, part), `shape-${part}`)
         }} />
       </Row>
-      <EnvelopeCurve envelope={instrument} cols={across(4)} />
+      <EnvelopeCurve envelope={envelopeOf(instrument, part)} cols={across(4)} />
       <Row gap={1}>
-        {(['attack', 'decay', 'sustain', 'release'] as const).map((key) => <UprightFader key={key} rows={2 * knobRows + 2 - CURVE_ROWS} {...propsOf(key)} />)}
+        {Object.values(ENVELOPE_KEYS[part]).map((key) => <UprightFader key={key} rows={2 * knobRows + 2 - CURVE_ROWS} {...propsOf(key)} />)}
       </Row>
     </Column>,
     <Row gap={1}>
@@ -118,7 +120,8 @@ export function SynthPanel({ instrument, preset, room, rows, knobRows, onChange,
     </Row>,
     <Column>
       {space(1)}
-      {named('Filter', 'sweep', 'sweepTime')}
+      {/* Metal is the waves modulated by another one. */}
+      {named('Filter', 'sweep', 'sweepTime', 'metal')}
       {named('Pitch', 'drop', 'dropTime', 'wobble', 'wobbleRate')}
     </Column>,
   ]

@@ -39,6 +39,8 @@ export interface NoteGridProps {
   stepsPerBar: number
   /** Drums are only hit, so their length isn't shown. */
   isDrums: boolean
+  /** A press on the name of a row. */
+  onLabel?(pitch: number): void
   /** A press, also with Enter on the marked cell. */
   onPress(spot: GridSpot): void
   /** The mouse went to another cell with the button down. */
@@ -170,7 +172,7 @@ function paint(c: View, painter: CellPainter) {
   rows.forEach(({ pitch, label, isRoot, isOutside, key }, y) => {
     const isOver = y === c.state.over
     if (isOver) painter.fill(0, y, names, 1, ' ', { bg: style.over })
-    painter.text(0, y, label.slice(0, names - 1), { fg: isRoot ? style.root : isOver ? style.overText : isOutside ? style.beat : style.text, ...(isOver ? { bg: style.over } : {}) })
+    if (names > 0) painter.text(0, y, label.slice(0, names - 1), { fg: isRoot ? style.root : isOver ? style.overText : isOutside ? style.beat : style.text, ...(isOver ? { bg: style.over } : {}) })
     // Over the shade of the frame, which goes on in it.
     const behindOf = (x: number, isStriped: boolean) => {
       const plain = painter.get(x, y)?.bg ?? style.stripe
@@ -266,6 +268,10 @@ const noteGrid = defineControl<NoteGridProps, NoteGridState, NoteGridStyle>({
     if (event.type === 'down') {
       const outside = event.x < labelOf(c.props) || event.x >= labelOf(c.props) + (c.props.to - c.props.from) * c.props.cell || event.y >= c.props.rows.length
       const spot = spotAt(c, event.x, event.y, event.shift || event.button === 2)
+      if (event.button === 0 && spot && c.props.onLabel && event.x < labelOf(c.props) && event.y < c.props.rows.length) {
+        c.props.onLabel(spot.pitch)
+        return true
+      }
       if (event.button === 1 || outside || !spot) return false
       setTip(c, spot, true)
       c.setState({ col: spot.step - c.props.from, row: event.y })

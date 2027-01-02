@@ -10,6 +10,10 @@ const PLATE_STYLE = { background: toColor(METAL.plate), border: toColor(METAL.ed
 export const LABEL_STYLE = { text: toColor(METAL.ink), background: toColor(METAL.plate) }
 export const FIELD_STYLE = { text: toColor(METAL.ink), background: toColor('#101011'), focusBackground: toColor('#000000') }
 
+/** Of a value that can't be changed now. */
+export const OFF_STYLE = { ...LABEL_STYLE, text: toColor(METAL.dim) }
+export const RADIO_STYLE = { text: toColor(METAL.ink), background: toColor(METAL.plate) }
+
 const shareOf = (color: Color) => {
   const { r, g, b } = unpackColor(color)
   return (0.3 * r + 0.59 * g + 0.11 * b) / 255
@@ -42,6 +46,14 @@ export function MetalDefs() {
           <stop offset="0.45" stopColor="#2b2b2e" />
           <stop offset="0.55" stopColor="#232326" />
           <stop offset="1" stopColor="#3c3c40" />
+        </linearGradient>
+        {/* By dB: yellow from -12, red from -3. */}
+        <linearGradient id="meter-fill" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#2f9e4f" />
+          <stop offset="0.74" stopColor="#5fd35f" />
+          <stop offset="0.8" stopColor="#e8c53a" />
+          <stop offset="0.93" stopColor="#f0a030" />
+          <stop offset="0.96" stopColor="#ff3b30" />
         </linearGradient>
       </defs>
     </svg>,

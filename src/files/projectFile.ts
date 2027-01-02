@@ -1,4 +1,4 @@
-import { parseProject, serializeProject, type Project, type SoundSource } from '../model/project.ts'
+import { parseProject, PROJECT_VERSION, serializeProject, type Project, type SoundSource } from '../model/project.ts'
 import { readZip, writeZip } from './zip.ts'
 
 const PROJECT = 'project.json'
@@ -31,17 +31,22 @@ export async function packProject(project: Project, audio: ReadonlyMap<string, B
   return writeZip(files)
 }
 
-/** Reads what packProject made. Throws, saying what is wrong, when anything is missing or damaged. */
-export async function unpackProject(blob: Blob): Promise<{ project: Project; audio: Map<string, Blob> }> {
+/**
+ * Reads what packProject made. Throws, saying what is wrong, when anything is missing or damaged. `isOld`: an older version wrote it, so a
+ * loop made from notes can sound a little different than its file.
+ */
+export async function unpackProject(blob: Blob): Promise<{ project: Project; audio: Map<string, Blob>; isOld: boolean }> {
   const files = await readZip(blob)
   const json = files.get(PROJECT)
   if (!json) throw new Error(`This is not an undersong project: it has no ${PROJECT}`)
   const read = async (get: () => Promise<Uint8Array<ArrayBuffer>>) => new TextDecoder().decode(await get())
-  const project = parseProject(await read(json))
+  const text = await read(json)
+  const project = parseProject(text)
+  const isOld = (JSON.parse(text) as { version: number }).version < PROJECT_VERSION
   // Someone may have edited the text file, so it counts for more than the copy in the project.
   const credits = files.get(CREDITS)
   if (credits) project.credits = (await read(credits)).replace(/\r\n?/g, '\n')
-  return { project, audio: await readSounds(files, AUDIO, project.assets) }
+  return { project, audio: await readSounds(files, AUDIO, project.assets), isOld }
 }
 
 /** The project's sources, by id, from the same file. Only an editor needs them. */

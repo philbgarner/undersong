@@ -10,6 +10,8 @@ export type Job = { grid: Grid; sampleRate: number; tail?: boolean } & (
 export interface Made {
   loop: Stereo
   first?: Stereo
+  /** How loud each drum of a kit is over the loop, for its meter. */
+  levels?: Float32Array[]
 }
 export type Question = Job & { id: number }
 export type Answer = { id: number; sound: Made } | { id: number; error: string }

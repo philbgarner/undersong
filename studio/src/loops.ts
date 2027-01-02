@@ -23,8 +23,13 @@ const isSame = (a: Version, b: Version | undefined) =>
   a.parts.length === b?.parts.length && a.parts.every((part, i) => part === b.parts[i])
 
 export interface Loops {
-  /** Makes what has changed. What changes again meanwhile is made once more after that. */
-  update(bench: Bench): void
+  /**
+   * Makes what has changed. What changes again meanwhile is made once more after that. `heard` has patterns that are heard in place of
+   * those of their stems, such as with one drum alone. Files and mixes are never made of them.
+   */
+  update(bench: Bench, heard?: ReadonlyMap<string, Pattern>): void
+  /** How loud each drum is over the loop, as it is heard. */
+  levels(id: string): readonly Float32Array[] | undefined
   /**
    * For a stem whose file is there already. `file` is its name. Its sound is still made anew from its notes, as a file can't tell what
    * rings on from its end.
@@ -46,6 +51,10 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
   const wanted = new Map<string, Version>()
   const made = new Map<string, Version>()
   const sounds = new Map<string, Made>()
+  /** What is heard in place of the sound of a stem. */
+  const instead = new Map<string, Version>()
+  /** What the engine plays, and how loud its drums are. */
+  const heard = new Map<string, { version: Version; levels: Float32Array[] | undefined }>()
   /** What the file of a stem in `sources` was made from. */
   const written = new Map<string, Version>()
   /** The files that arrangements use. */
@@ -123,22 +132,41 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
     pattern ? patternVersion(bench, pattern) : arrangement ? arrangementVersion(bench, arrangement) : null
 
   async function run(id: string) {
-    for (let next = wanted.get(id); next && !isSame(next, made.get(id)); next = wanted.get(id)) {
+    const play = async (version: Version, sound: Made) => {
+      heard.set(id, { version, levels: sound.levels })
+      await engine.setAudio(id, bufferOf(sound.loop), sound.first && bufferOf(sound.first))
+    }
+    for (let next = wanted.get(id); next; next = wanted.get(id)) {
       const version = next
+      const other = instead.get(id)
+      const isMade = isSame(version, made.get(id))
+      const isHeard = version.isMix || isSame(other ?? version, heard.get(id)?.version)
+      if (isMade && isHeard) return
+      // First what is waited for, and then the sound of the stem itself.
+      const isOther = other !== undefined && !isHeard
+      const known = isMade ? sounds.get(id) : undefined
       try {
-        const sound = await version.make()
+        const sound = isOther ? await other.make() : known ?? await version.make()
         // Removed meanwhile, or replaced by another project.
         if (!wanted.has(id)) return
+        if (isOther) {
+          await play(other, sound)
+          continue
+        }
         sounds.set(id, sound)
         if (!isSame(version, written.get(id))) sources.delete(id)
         made.set(id, version)
-        if (version.isMix) continue
-        await engine.setAudio(id, bufferOf(sound.loop), sound.first && bufferOf(sound.first))
+        if (!version.isMix && !instead.has(id)) await play(version, sound)
       } catch (error) {
         if (!wanted.has(id)) return
         onError(id, error)
+        // Not again, until it changes.
+        if (isOther) heard.set(id, { version: other, levels: undefined })
+        else {
+          made.set(id, version)
+          if (!other) heard.set(id, { version, levels: undefined })
+        }
       }
-      made.set(id, version)
     }
   }
 
@@ -154,13 +182,18 @@ export function createLoops(engine: Engine, sources: Map<string, Blob>, onError:
     endings,
 
     forget(id) {
-      for (const map of [wanted, made, sounds, written, decoded, endings]) map.delete(id)
+      for (const map of [wanted, made, sounds, instead, heard, written, decoded, endings]) map.delete(id)
     },
 
-    update(bench) {
+    levels: (id) => heard.get(id)?.levels,
+
+    update(bench, others = new Map()) {
       for (const stem of bench.stems) {
         const version = versionOf(bench, stem)
         if (version) wanted.set(stem.id, version)
+        const other = others.get(stem.id)
+        if (other) instead.set(stem.id, patternVersion(bench, other))
+        else instead.delete(stem.id)
       }
       for (const { id, pattern } of bench.stems) if (pattern) void start(id)
     },

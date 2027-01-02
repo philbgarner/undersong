@@ -1,7 +1,7 @@
 // The screen where loops are cut out of a recording. The file stays one, and every loop is a stem that plays a part of it.
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import type { ListItem } from 'atomic-tui'
-import { Button, Checkbox, Dropdown, Label, Row, Spacer, TextField, useGrid, useShortcut } from 'atomic-tui/react'
+import { Button, Checkbox, Dropdown, Label, Row, Spacer, TextField, useShortcut } from 'atomic-tui/react'
 import { barSeconds, beatSeconds, BPM_MAX, BPM_MIN, type BeatRange } from '../../src/index.ts'
 import { findTempo, wholeBars } from '../../src/synth/index.ts'
 import { AudioView } from './AudioView.tsx'
@@ -15,6 +15,7 @@ import type { Source } from './ToneDialog.tsx'
 import { Fader } from './Turnable.tsx'
 import { setClick, type Cutting, type Transport } from './useBench.ts'
 import { useSpan } from './useSpan.ts'
+import { useRoom } from './windows.tsx'
 
 /** How many bars are on the screen. */
 const ZOOMS = [1, 2, 4, 8, 16, 32]
@@ -61,7 +62,7 @@ export function AudioEditor(props: AudioEditorProps) {
   const { bench, stem, playing, loading, transport, onLoad } = props
   const { bpm, beatsPerBar } = bench
   const { range, caret } = transport
-  const { cols, rows: screenRows } = useGrid()
+  const { cols, rows: screenRows } = useRoom()
   const compact = cols < ROOMY_COLS
   const asset = assetOf(stem)
   const cuts = useMemo(() => cutsFrom(bench, asset), [bench, asset])

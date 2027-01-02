@@ -38,7 +38,9 @@ export interface Instrument {
   interval: number
   /** How far the two are out of tune, in cents. It makes the sound full and wide. */
   detune: number
-  /** Hiss, on top of the waves. 1 is only hiss. */
+  /** How loud the waves are, from 0 to 1. At 0 only the noise is left. */
+  waves: number
+  /** How loud the hiss is that comes on top of them. */
   noise: number
   /** From 0 to 1: more overtones that don't belong, as in a bell. */
   metal: number
@@ -49,6 +51,11 @@ export interface Instrument {
   sustain: number
   /** After the note's end. */
   release: number
+  /** The same four for the hiss, which comes and goes by itself. */
+  noiseAttack: number
+  noiseDecay: number
+  noiseSustain: number
+  noiseRelease: number
   /** Everything above this is taken out, in Hz. */
   cutoff: number
   /** Everything below this gets weaker, in Hz. It makes hats and snares crisp. */
@@ -76,6 +83,8 @@ export interface Drum {
   /** How much of it goes into the echo and the reverb of its loop, from 0 to 1. The amounts of the loop are for all drums on top of that. */
   echo: number
   reverb: number
+  /** It isn't heard, here or in a file. Its notes stay. */
+  muted?: boolean
 }
 
 export type ScaleId =

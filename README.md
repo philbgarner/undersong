@@ -63,13 +63,18 @@ cue = addState(cue, { id: 'base', name: 'Base', section: 'calm' })
 cue = updateStem(cue, 'flute', { lowCut: 200, highCut: 4000 })               // in hertz: takes away what is below and above
 cue = updateStem(cue, 'flute', {
   echo: { amount: 0.3, beats: 0.75, repeat: 0.4 },                          // how much goes in, from 0 to 1, and how it comes back
-  reverb: { amount: 0.5, ...ROOMS.find(({ id }) => id === 'hall').room },   // or seconds, size and tone of your own
+  reverb: { amount: 0.5, ...ROOMS.find(({ id }) => id === 'hall').room },   // or seconds, size and highCut (in hertz) of your own
 })
 ```
 
+An echo with `seconds` keeps that pace at any tempo, in place of `beats`.
+
 Every stem has its own. Those that are set alike share one echo or room, which saves work for the computer.
 
-Echo and reverb come after the filters and the fades, so they ring on when a stem or a section goes. A cue whose stems use none costs nothing extra.
+Echo and reverb come after the filters and the fades, so they ring on when a stem or a section goes. So does the tail of a file, when its loop is left right at its end. Left in the middle,
+a loop with a tail fades for at least 0.35 s, as its tail can't be told from its notes there. A cue whose stems use none costs nothing extra.
+
+`engine.listen(stem)` is an audio node with what is heard of one stem, to connect to an `AnalyserNode` for a meter. Shared echo and reverb aren't in it.
 
 ## Arrangements
 
@@ -115,7 +120,9 @@ const file = await encodeLoop(sound, 4 * OPUS_RATE)                          // 
 - `notesInBox`, `moveNotes`, `resizeNotes`, `removeNotes` and `copySelected` work on some notes at once, for an editor where notes can be selected.
 - `setKey` takes one of the `SCALES`, from pentatonic to whole tone.
 - A pattern has an `echo` and a `reverb` like a stem, but they are in its sound. In a kit, `setDrumSend` sets
-  how much of one drum goes into each, from 0 to 1, and leaves the others as they sound.
+  how much of one drum goes into each, from 0 to 1, and leaves the others as they sound. `setDrumMuted` silences one, also in files,
+  and `drumLevels` tells how loud each is over the loop, for a meter.
+- An instrument mixes its `waves` and its `noise`, each with a level and an envelope.
 - `resetInstrument` and `resetEffects` go back to what the preset has, for one drum of a kit or for everything.
 - `setNoteEffect` gives one note what trackers have: a slide, arpeggio, vibrato, retrigger, volume slide, note cut or note delay.
   `NOTE_EFFECTS` has the limits of each.

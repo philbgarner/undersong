@@ -151,6 +151,37 @@ export function shareEffects(bench: Bench, id: string): Bench {
   }
 }
 
+/** What is heard while working: never saved, and no game knows of it. */
+export interface Listening {
+  muted: ReadonlySet<string>
+  /** While there are any, only these are heard. */
+  soloed: ReadonlySet<string>
+}
+
+/** A click on solo makes that the only one, or ends it. With `isMore` it joins the others, or leaves them. */
+export function withSolo<T>(soloed: ReadonlySet<T>, one: T, isMore: boolean): ReadonlySet<T> {
+  if (isMore) return new Set(soloed.has(one) ? [...soloed].filter((other) => other !== one) : [...soloed, one])
+  return soloed.has(one) && soloed.size === 1 ? new Set() : new Set([one])
+}
+
+/** The bench as it is heard with that. An arrangement is heard for the sake of a stem in it, and one that is soloed with all of its stems. */
+export function listenedBench(bench: Bench, { muted, soloed }: Listening): Bench {
+  if (muted.size + soloed.size === 0) return bench
+  const isHeard = (id: string, ...also: string[]) => !muted.has(id) && (soloed.size === 0 || [id, ...also].some((one) => soloed.has(one)))
+  return {
+    ...bench,
+    stems: bench.stems.map((stem) => {
+      const { id, arrangement } = stem
+      if (!arrangement) return isHeard(id) ? stem : { ...stem, volume: 0 }
+      return {
+        ...stem,
+        volume: isHeard(id, ...arrangement.tracks.map((track) => track.stem)) ? stem.volume : 0,
+        arrangement: { ...arrangement, tracks: arrangement.tracks.map((track) => (isHeard(track.stem, id) ? track : { ...track, volume: 0 })) },
+      }
+    }),
+  }
+}
+
 /** Only the filters that take something away. */
 const filtersOf = ({ lowCut = FILTER_HERTZ.min, highCut = FILTER_HERTZ.max }: { lowCut?: number | undefined; highCut?: number | undefined }): Filters => ({
   ...(lowCut > FILTER_HERTZ.min ? { lowCut } : {}),

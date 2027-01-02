@@ -13,7 +13,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Make your own',
-    text: 'File > New loop (N) asks for a sound, then shows a grid. Pencil (B) adds notes, Arrow (V) selects and moves them. "chords" builds a progression: press 1 to 7. The tabs below have the synth, its effects, and a piano: play it with A to L. Done brings you back; Edit > Notes opens it again.',
+    text: 'File > New loop (N) asks for a sound, then shows a grid. Pencil (B) adds notes, Arrow (V) selects and moves them. "chords" builds a progression: press 1 to 7. The tabs below have the synth, its effects, and a piano: play it with A to L. In a drum kit, click the name of a drum for its sound. Done brings you back; Edit > Notes opens it again.',
   },
   {
     title: 'Cut up a recording',
@@ -25,7 +25,7 @@ export const TOUR_STEPS: readonly TourStep[] = [
   },
   {
     title: 'Choose where stems play',
-    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem: "in arrangement" plays it only as a part of those. "+ Area" adds more areas. Click a name to change it. The fader is its volume. Edit > Effects adds echo and reverb.',
+    text: 'The first stem always plays, and the next ones each get an area of the game. Change that with the list beside each stem: "in arrangement" plays it only as a part of those. "+ Area" adds more areas. Click a name to change it. The fader is its volume. M mutes it and S plays it alone, only for you to listen. View has more windows, such as Effects: drag one to an edge to dock it.',
   },
   {
     title: 'Play and trigger',

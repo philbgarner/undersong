@@ -6,7 +6,7 @@ import {
   chordAt, chordName, cutTone, fillChords, progressionsFor, setChord, startChords, toneWave, writeChords,
   createPattern, isInScale, noteAt, patternSeconds, pitchName, PRESETS, putNote, removeNote, renderNote, renderPattern, setBars, setKey,
   NOTE_EFFECT_KINDS, NOTE_EFFECTS, renderPatternNote, setNoteEffect, setStepsPerBeat, validatePattern, withPreset, type Note, type NoteEffect,
-  changeInstrument, type NoteEffectKind, type Pattern, renderRounds, renderWithTail, resetEffects, resetInstrument, setDrumSend, wavFile, hasSend, withOwnSends,
+  changeInstrument, type NoteEffectKind, type Pattern, renderRounds, renderWithTail, resetEffects, resetInstrument, setDrumSend, wavFile, hasSend, withOwnSends, setDrumMuted, soloDrums, drumLevels,
 } from './index.ts'
 
 const RATE = 48000
@@ -391,7 +391,7 @@ describe('the first time around', () => {
   })
 
   it('is in a file with what rings on after it, which makes the loop again', () => {
-    const quiet = { ...bass, instrument: { ...bass.instrument!, volume: 0.1 }, echo: { amount: 0.5, beats: 1, repeat: 0.5 }, reverb: { amount: 0.5, seconds: 1, size: 1, tone: 0.7 } }
+    const quiet = { ...bass, instrument: { ...bass.instrument!, volume: 0.1 }, echo: { amount: 0.5, beats: 1, repeat: 0.5 }, reverb: { amount: 0.5, seconds: 1, size: 1, highCut: 4500 } }
     const pattern = putNote(quiet, { step: 14, length: 2, pitch: 45, volume: 1 })
     const { loop, first } = renderRounds(pattern, at, RATE)
     const file = renderWithTail(pattern, at, RATE)
@@ -404,14 +404,14 @@ describe('the first time around', () => {
   })
 
   it('has no echo or reverb yet either', () => {
-    const wet = { ...bass, echo: { amount: 1, beats: 1, repeat: 0.5 }, reverb: { amount: 1, seconds: 2, size: 1, tone: 0.7 } }
+    const wet = { ...bass, echo: { amount: 1, beats: 1, repeat: 0.5 }, reverb: { amount: 1, seconds: 2, size: 1, highCut: 4500 } }
     const { loop, first } = renderRounds(putNote(wet, { step: 12, length: 1, pitch: 45, volume: 1 }), at, RATE)
     expect(loud(loop[0], 0, 8000)).toBeGreaterThan(0.05)
     expect(loud(first[0], 0, 8000)).toBe(0)
   })
 
   it('sends only as much of a drum into the effects as it says', () => {
-    const kit = createPattern(PRESETS.find(({ id }) => id === 'drums'), { bars: 1, reverb: { amount: 1, seconds: 2, size: 1, tone: 0.7 } })
+    const kit = createPattern(PRESETS.find(({ id }) => id === 'drums'), { bars: 1, reverb: { amount: 1, seconds: 2, size: 1, highCut: 4500 } })
     const hit = putNote(setDrumSend(kit, 2, { reverb: 1 }), { step: 0, length: 1, pitch: 2, volume: 1 })
     const tail = (pattern: Pattern) => loud(renderPattern(pattern, at, RATE)[0], 4000, 8000)
     expect(tail(hit)).toBeGreaterThan(0.005)
@@ -422,7 +422,7 @@ describe('the first time around', () => {
   it('sounds the same when the drums of an older kit get amounts of their own', () => {
     const preset = PRESETS.find(({ id }) => id === 'drums')!
     const old = createPattern(preset, {
-      bars: 1, echo: { amount: 0.3, beats: 0.5, repeat: 0.4 }, reverb: { amount: 0.5, seconds: 1, size: 1, tone: 0.7 },
+      bars: 1, echo: { amount: 0.3, beats: 0.5, repeat: 0.4 }, reverb: { amount: 0.5, seconds: 1, size: 1, highCut: 4500 },
       drums: preset.sound.drums!.map((drum, i) => ({ ...drum, echo: 1, reverb: i === 1 ? 0.4 : 1 })),
     })
     const kit = [0, 1, 3].reduce((all, pitch, i) => putNote(all, { step: i * 4, length: 1, pitch, volume: 0.6 }), old)
@@ -435,7 +435,7 @@ describe('the first time around', () => {
 
   it('can put reverb on one drum of a kit without any, and leaves the others dry', () => {
     for (const amount of [0, 1]) {
-      const kit = createPattern(PRESETS.find(({ id }) => id === 'chip-drums'), { bars: 1, reverb: { amount, seconds: 2, size: 1, tone: 0.7 } })
+      const kit = createPattern(PRESETS.find(({ id }) => id === 'chip-drums'), { bars: 1, reverb: { amount, seconds: 2, size: 1, highCut: 4500 } })
       const tail = (pattern: Pattern, pitch: number) => loud(renderPattern(putNote(pattern, { step: 0, length: 1, pitch, volume: 1 }), at, RATE)[0], 4000, 8000)
       const wet = setDrumSend(kit, 1, { reverb: 1 })
       expect([hasSend(kit, 'reverb'), hasSend(wet, 'reverb')]).toEqual([false, true])
@@ -454,4 +454,43 @@ it('writes WAV with 16 or 24 bits', async () => {
     expect(Math.abs(read(44) - value)).toBeLessThanOrEqual(1)
     expect(read(44 + bits / 8)).toBe(-(2 ** (bits - 1) - 1))
   }
+})
+
+describe('noise and waves', () => {
+  const RATE = 8000
+  const at = { bpm: 120, beatsPerBar: 4 }
+  const base = { ...PRESETS.find(({ id }) => id === 'chip-drums')!.sound.drums![1]!.instrument, waves: 1, noise: 0.5, decay: 0.05, noiseDecay: 0.05 }
+  const play = (change: Partial<typeof base>, held = 0.3) => renderNote({ ...base, ...change }, 60, held, RATE)[0]
+
+  it('are layers: one leaves the other as it is', () => {
+    const [both, waves, noise] = [play({}), play({ noise: 0 }), play({ waves: 0 })]
+    expect(Math.max(...noise.map(Math.abs))).toBeGreaterThan(0.1)
+    both.forEach((value, i) => expect(value).toBeCloseTo((waves[i] ?? 0) + noise[i]!, 5))
+  })
+
+  it('come and go by themselves', () => {
+    const late = (side: Float32Array) => Math.max(...side.slice(1600, 2400).map(Math.abs))
+    expect(late(play({ noiseDecay: 2, waves: 0 }))).toBeGreaterThan(0.05)
+    expect(late(play({ noiseDecay: 2, noise: 0 }))).toBeLessThan(0.001)
+    expect(late(play({ decay: 2, waves: 0 }))).toBeLessThan(0.001)
+    // The one that rings on longer says how long it is.
+    expect(play({ noiseRelease: 1 }).length).toBe(Math.ceil(1.3 * RATE))
+  })
+
+  it('a muted drum is silent, and a solo leaves only that one', () => {
+    const empty = createPattern(PRESETS.find(({ id }) => id === 'chip-drums'), { bars: 1 })
+    const kit = putNote(putNote(empty, { step: 0, length: 1, pitch: 0, volume: 1 }), { step: 8, length: 1, pitch: 1, volume: 1 })
+    const heard = (pattern: Pattern) => {
+      const [side] = renderPattern(pattern, at, RATE)
+      return [0, 8000].map((from) => side.slice(from, from + 2000).some((value) => Math.abs(value) > 0.01))
+    }
+    expect(heard(kit)).toEqual([true, true])
+    expect(heard(setDrumMuted(kit, 0, true))).toEqual([false, true])
+    expect(heard(soloDrums(setDrumMuted(kit, 0, true), new Set([0])))).toEqual([true, false])
+    expect(setDrumMuted(setDrumMuted(kit, 0, true), 0, false)).toEqual(kit)
+    expect(soloDrums(kit, new Set())).toBe(kit)
+    const levels = drumLevels(kit, at, RATE)
+    expect(levels).toHaveLength(kit.drums!.length)
+    expect([levels[0]![0]! > 0.1, levels[0]![60]! < 0.01, levels[1]![0]! < 0.01, levels[1]![60]! > 0.05]).toEqual([true, true, true, true])
+  })
 })

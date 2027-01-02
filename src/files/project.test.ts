@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addRule, addSection, addState, addStem, createCue } from '../model/ops.ts'
 import { parseProject, PROJECT_VERSION, serializeProject, uniqueFileName, type Project } from '../model/project.ts'
-import { createPattern, cutTone, changeInstrument, PRESETS } from '../synth/index.ts'
+import { createPattern, cutTone, changeInstrument, PRESETS, setDrumMuted } from '../synth/index.ts'
 import { packProject, unpackProject, unpackSources } from './projectFile.ts'
 import { readZip, writeZip } from './zip.ts'
 
@@ -34,13 +34,41 @@ describe('project.json', () => {
     expect(() => parseProject('hello')).toThrow(/JSON/)
     expect(() => parseProject('{}')).toThrow(/not an undersong project/)
     expect(broken((json) => Object.assign(json, { version: PROJECT_VERSION + 1 }))).toThrow(/newer/)
-    expect(broken((json) => Object.assign(json, { version: PROJECT_VERSION - 1 }))).toThrow(/older/)
+    expect(broken((json) => Object.assign(json, { version: 1 }))).toThrow(/older/)
     expect(broken((json: any) => delete json.cues[0].bpm)).toThrow('The project, cues 1 has no number "bpm"')
     expect(broken((json: any) => (json.cues[0].states[0].mix.y = 'loud'))).toThrow(/mix has no number "y"/)
     expect(broken((json: any) => (json.cues[0].rules[0].quantize = 'soon'))).toThrow(/unknown timing/)
     expect(broken((json: any) => json.assets.pop())).toThrow(/uses the sound "y"/)
     expect(broken((json: any) => (json.assets[0].file = '../x.ogg'))).toThrow(/can't be a file name/)
     expect(broken((json: any) => (json.assets[0].file = 'Y.ogg'))).toThrow(/Two sounds/)
+  })
+  it('reads version 2, where noise took the place of the waves and a room had a tone', () => {
+    const pattern = createPattern(PRESETS.find(({ id }) => id === 'drums'))
+    const own: Project = { ...project, assets: [{ ...project.assets[0]!, pattern }, ...project.assets.slice(1)] }
+    const json = JSON.parse(serializeProject(own))
+    json.version = 2
+    const old = json.assets[0].pattern
+    for (const { instrument } of old.drums) for (const key of ['waves', 'noiseAttack', 'noiseDecay', 'noiseSustain', 'noiseRelease']) delete instrument[key]
+    delete old.reverb.highCut
+    old.reverb.tone = 0.7
+    const read = parseProject(JSON.stringify(json)).assets[0]!.pattern!
+    expect(read.reverb.highCut).toBe(4300)
+    read.drums!.forEach(({ instrument }, i) => {
+      const { waves, ...rest } = pattern.drums![i]!.instrument
+      expect(instrument).toMatchObject(rest)
+      expect(instrument.waves).toBeCloseTo(waves, 9)
+    })
+    for (const [tone, hertz] of [[0.1, 300], [0.65, 3407], [1, 20_000]]) {
+      old.reverb.tone = tone
+      expect(parseProject(JSON.stringify(json)).assets[0]!.pattern!.reverb.highCut).toBe(hertz)
+    }
+  })
+  it('keeps an echo in seconds, and a drum that is muted', () => {
+    const plain = setDrumMuted(createPattern(PRESETS.find(({ id }) => id === 'drums')), 1, true)
+    const pattern = { ...plain, echo: { ...plain.echo, seconds: 0.004 } }
+    const own: Project = { ...project, assets: [{ ...project.assets[0]!, pattern }, ...project.assets.slice(1)] }
+    expect(parseProject(serializeProject(own))).toEqual(own)
+    expect(() => serializeProject({ ...own, assets: [{ ...own.assets[0]!, pattern: { ...pattern, echo: { ...pattern.echo, seconds: 4 } } }, own.assets[1]!] })).toThrow(/seconds/)
   })
   it('makes file names that are safe and free', () => {
     expect(uniqueFileName('a/b:c.ogg', [])).toBe('a_b_c.ogg')

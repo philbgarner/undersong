@@ -2,7 +2,8 @@
 import { createContext, use, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import type { UiKeyEvent, UiNode } from 'atomic-tui'
 import { Column, Label, Row, useInput } from 'atomic-tui/react'
-import { LABEL_STYLE, METAL, useAccent } from './hardware.tsx'
+import { LABEL_STYLE, METAL, OFF_STYLE, useAccent } from './hardware.tsx'
+import { SlotMeter } from './Meter.tsx'
 import { Overlay } from './Overlay.tsx'
 import { angleAt, FINE, hasMiddle, notchSteps, placeOf, stepped, travelOf, valueAfter, type Turn } from './turning.ts'
 import { ValueField } from './ValueField.tsx'
@@ -46,11 +47,12 @@ interface TurnableViewProps extends TurnableProps {
   way: Way | null
   /** Whether the wheel moves it. Where a list is scrolled it would do so by accident. */
   hasWheel: boolean
+  isOff?: boolean
   children(state: { place: number; hasKeys: boolean }): ReactNode
   viewBox: string
 }
 
-function TurnableView({ width, height, way, hasWheel, viewBox, children, name, format, start, onChange, onDone, value, ...turn }: TurnableViewProps) {
+function TurnableView({ width, height, way, hasWheel, isOff = false, viewBox, children, name, format, start, onChange, onDone, value, ...turn }: TurnableViewProps) {
   const input = useInput()
   const beforeTurn = use(BeforeTurn)
   const node = useRef<UiNode>(null)
@@ -163,12 +165,12 @@ function TurnableView({ width, height, way, hasWheel, viewBox, children, name, f
     onChange(start)
     rest(0)
   }
-  const help = `${name}: ${format(value)}. Drag it, with Shift for small steps.${start === undefined ? '' : ` Double click: back to ${format(start)}.`}`
+  const help = isOff ? `${name}: ${format(value)}` : `${name}: ${format(value)}. Drag it, with Shift for small steps.${start === undefined ? '' : ` Double click: back to ${format(start)}.`}`
   return (
-    <Overlay ref={node} width={width} height={height} onKey={onKey} onFocused={setHasKeys}>
+    <Overlay ref={node} width={width} height={height} {...(isOff ? {} : { onKey, onFocused: setHasKeys })}>
       <svg
         ref={svg} role="slider" aria-label={name} aria-valuemin={turn.min} aria-valuemax={turn.max} aria-valuenow={value} aria-valuetext={format(value)}
-        aria-orientation={way && !way.isUpright ? 'horizontal' : 'vertical'} viewBox={viewBox} width="100%" height="100%" style={{ display: 'block', cursor: way && !way.isUpright ? 'ew-resize' : 'ns-resize' }}
+        aria-orientation={way && !way.isUpright ? 'horizontal' : 'vertical'} viewBox={viewBox} width="100%" height="100%" style={{ display: 'block', cursor: way && !way.isUpright ? 'ew-resize' : 'ns-resize', ...(isOff ? OFF_LOOK : {}) }}
         onPointerDown={press} onPointerMove={drags} onPointerUp={release} onPointerCancel={release} onDoubleClick={reset}
       >
         <title>{help}</title>
@@ -178,6 +180,8 @@ function TurnableView({ width, height, way, hasWheel, viewBox, children, name, f
     </Overlay>
   )
 }
+
+const OFF_LOOK = { opacity: 0.35, pointerEvents: 'none' } as const
 
 const TICKS = Array.from({ length: 25 }, (_, i) => i / 24)
 
@@ -216,22 +220,24 @@ interface DialProps extends TurnableProps {
   label: string
   /** Of the knob or the fader alone. */
   rows: number
+  /** It shows its value, but can't be moved now. */
+  isOff?: boolean
 }
 
-function Dial({ label, value, format, onChange, onDone, rows, children, ...turn }: DialProps & { children: ReactNode }) {
+function Dial({ label, value, format, onChange, onDone, rows, isOff = false, children, ...turn }: DialProps & { children: ReactNode }) {
   const beforeTurn = use(BeforeTurn)
   return (
     <Column height={rows + 2}>
       {children}
       <Label width={DIAL_COLS} align="center" style={LABEL_STYLE}>{label}</Label>
-      <ValueField
+      {isOff ? <Label width={DIAL_COLS} align="center" style={OFF_STYLE}>{format(value)}</Label> : <ValueField
         width={DIAL_COLS} value={value} min={turn.min} max={turn.max} format={format} onPlate
         onChange={(next) => {
           beforeTurn?.()
           onChange(next)
           onDone?.()
         }}
-      />
+      />}
     </Column>
   )
 }
@@ -284,12 +290,14 @@ interface FaderProps extends TurnableProps {
   valueWidth?: number
   /** Whether the value can be typed. */
   isTyped?: boolean
+  /** Shows a level in its slot: the highest sample of each side a moment ago. */
+  meter?: () => readonly number[]
   /** What can be typed, where that is more than the fader has. */
   typed?: { min: number; max: number }
 }
 
 /** A fader that lies flat, in one row. */
-export function Fader({ width, valueWidth = 6, isTyped = true, typed, ...props }: FaderProps) {
+export function Fader({ width, valueWidth = 6, isTyped = true, typed, meter, ...props }: FaderProps) {
   const accent = useAccent()
   const beforeTurn = use(BeforeTurn)
   const size = width * CELL.width
@@ -300,8 +308,12 @@ export function Fader({ width, valueWidth = 6, isTyped = true, typed, ...props }
         {({ place, hasKeys }) => (
           <>
             <rect x={0.5} y={0.5} width={size - 1} height={CELL.height - 1} rx={3} fill={METAL.plate} stroke={METAL.edge} strokeWidth={0.8} />
-            <rect x={6} y={6.5} width={size - 12} height={3} rx={1.5} fill={METAL.slot} />
-            <rect x={6} y={6.5} width={3 + place * (size - 2 * way.margin)} height={3} rx={1.5} fill={accent} opacity={0.55} />
+            {meter ? <SlotMeter x={6} y={4.5} width={size - 12} height={7} read={meter} /> : (
+              <>
+                <rect x={6} y={6.5} width={size - 12} height={3} rx={1.5} fill={METAL.slot} />
+                <rect x={6} y={6.5} width={3 + place * (size - 2 * way.margin)} height={3} rx={1.5} fill={accent} opacity={0.55} />
+              </>
+            )}
             <g transform={`translate(${way.margin + place * (size - 2 * way.margin)} 1.5)`}>
               <rect x={-way.cap} width={way.cap * 2} height={13} rx={2} fill="url(#metal-fader)" stroke={hasKeys ? accent : '#000'} />
               <rect x={-1} y={1.5} width={2} height={10} fill={accent} />

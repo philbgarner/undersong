@@ -62,12 +62,14 @@ export interface Stem {
   reverb?: Reverb
 }
 
-/** Repeats in time with the music. */
+/** Repeats, in time with the music or not. */
 export interface Echo {
   /** How much of the sound goes in, from 0 to 1. */
   amount: number
   /** From one repeat to the next. */
   beats: number
+  /** The same in seconds, whatever the tempo. Left out: it goes by `beats`. */
+  seconds?: number
   /** How loud each repeat is next to the one before, from 0 (only one) to ECHO_REPEAT_MAX. */
   repeat: number
 }
@@ -80,8 +82,8 @@ export interface Reverb {
   seconds: number
   /** How far apart its walls are, next to an ordinary room, which is 1. */
   size: number
-  /** From dull to bright: how much of the high end every wall gives back. Up to 1, which is all of it. */
-  tone: number
+  /** Takes away what is above this many hertz, of the reverb alone. Up to REVERB_HERTZ.max, which takes nothing. */
+  highCut: number
 }
 
 /** A part of the music that takes the place of another, and starts from its beginning when it does. */

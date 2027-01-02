@@ -1,5 +1,5 @@
 // Making an arrangement: editing its bars, and mixing it down to one loop for a file. The engine plays it without that.
-import { activeFilters, echo, echoRepeats, filter, FILTER_MEMORY, reverb, type Filters, type Room, type Stereo } from '../effects/effects.ts'
+import { activeFilters, echo, echoKey, echoRepeats, echoSeconds, filter, FILTER_MEMORY, reverb, roomKey, type Filters, type Room, type Stereo } from '../effects/effects.ts'
 import { sliceLoop } from '../effects/slice.ts'
 import { tailRing, withoutSilence } from '../effects/tail.ts'
 import { barSeconds, beatSeconds, fitLength } from '../engine/clock.ts'
@@ -135,7 +135,7 @@ export function mixArrangement(
   // The rounds after the last bar, in which only tails are heard, and then the effects.
   const over = tail ? Math.max(0, ...played.map(({ own }) => own)) : 0
   const wet = tail ? Math.max(0, ...played.map(({ ingredient: { echo: repeats, reverb: room } }) => Math.max(
-    repeats?.amount ? repeats.beats * beatSeconds(grid) * echoRepeats(repeats.repeat) : 0, room?.amount ? room.seconds : 0,
+    repeats?.amount ? echoSeconds(repeats, beatSeconds(grid)) * echoRepeats(repeats.repeat) : 0, room?.amount ? room.seconds : 0,
   ))) : 0
   const total = tail ? Math.ceil((bars + over) * bar + wet * sampleRate) : frames
   const silence = () => new Float32Array(total)
@@ -193,14 +193,14 @@ export function mixArrangement(
     addTo(mix[1], right)
     const { echo: repeats, reverb: room } = ingredient
     if (repeats && repeats.amount > 0) {
-      const key = `${repeats.beats}/${repeats.repeat}`
+      const key = echoKey(repeats)
       const bus = toEcho.get(key) ?? { settings: repeats, sides: [silence(), silence()] as const }
       toEcho.set(key, bus)
       addTo(bus.sides[0], left, repeats.amount)
       addTo(bus.sides[1], right, repeats.amount)
     }
     if (room && room.amount > 0) {
-      const key = `${room.seconds}/${room.size}/${room.tone}`
+      const key = roomKey(room)
       const bus = toReverb.get(key) ?? { settings: room, middle: silence() }
       toReverb.set(key, bus)
       addTo(bus.middle, left, room.amount / 2)
@@ -208,8 +208,8 @@ export function mixArrangement(
     }
   }
 
-  for (const { settings: { beats, repeat }, sides } of toEcho.values()) {
-    sides.forEach((side, s) => addTo(mix[s] as Float32Array, (tail ? echo : loopEcho)(side, sampleRate, beats * beatSeconds(grid), repeat)))
+  for (const { settings, sides } of toEcho.values()) {
+    sides.forEach((side, s) => addTo(mix[s] as Float32Array, (tail ? echo : loopEcho)(side, sampleRate, echoSeconds(settings, beatSeconds(grid)), settings.repeat)))
   }
   for (const { settings, middle } of toReverb.values()) (tail ? reverb : loopReverb)(middle, sampleRate, settings).forEach((side, s) => addTo(mix[s] as Float32Array, side))
   const peak = mix.reduce((most, side) => side.reduce((loudest, value) => Math.max(loudest, Math.abs(value)), most), 0)

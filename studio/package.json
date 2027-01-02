@@ -14,7 +14,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "atomic-tui": "github:philbgarner/atomic-tui#v0.2.0",
+    "atomic-tui": "github:philbgarner/atomic-tui#v0.3.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4"
   },

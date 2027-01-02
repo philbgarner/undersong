@@ -30,12 +30,17 @@ export const SETTINGS: Readonly<Record<NumberKey, Setting>> = {
   interval: setting('Sub Tune', 'Sub Tune', semitones, 1),
   detune: setting('Detune', 'Detune', (value) => `${Math.round(value)} cents`, 1),
   metal: setting('Metal', 'Metal', percent),
+  waves: setting('Tone', 'Tone', percent),
   noise: setting('Noise', 'Noise', percent),
   volume: setting('Volume', 'Vol', percent),
   attack: byRatio('Attack', 'A', time),
   decay: byRatio('Decay', 'D', time),
   sustain: setting('Sustain', 'S', percent),
   release: byRatio('Release', 'R', time),
+  noiseAttack: byRatio('Noise Attack', 'A', time),
+  noiseDecay: byRatio('Noise Decay', 'D', time),
+  noiseSustain: setting('Noise Sustain', 'S', percent),
+  noiseRelease: byRatio('Noise Release', 'R', time),
   cutoff: byRatio('LP Filter', 'LP', hertz),
   lowCut: byRatio('HP Filter', 'HP', hertz),
   resonance: setting('Filter Res', 'Res', percent),
@@ -68,6 +73,20 @@ export function presetInstrument({ preset }: Pattern, drum: number): Instrument 
 
 /** The volume of a note over time, in four numbers. */
 export type Envelope = Pick<Instrument, 'attack' | 'decay' | 'sustain' | 'release'>
+
+/** What an envelope is of: the waves, or the noise. */
+export type EnvelopeOf = 'waves' | 'noise'
+export const ENVELOPE_KEYS = {
+  waves: { attack: 'attack', decay: 'decay', sustain: 'sustain', release: 'release' },
+  noise: { attack: 'noiseAttack', decay: 'noiseDecay', sustain: 'noiseSustain', release: 'noiseRelease' },
+} as const satisfies Record<EnvelopeOf, Record<keyof Envelope, NumberKey>>
+export const envelopeOf = (instrument: Instrument, of: EnvelopeOf): Envelope => {
+  const { attack, decay, sustain, release } = ENVELOPE_KEYS[of]
+  return { attack: instrument[attack], decay: instrument[decay], sustain: instrument[sustain], release: instrument[release] }
+}
+/** As a change of the instrument. */
+export const withEnvelope = (envelope: Envelope, of: EnvelopeOf): Partial<Instrument> =>
+  Object.fromEntries(Object.entries(ENVELOPE_KEYS[of]).map(([key, name]) => [name, envelope[key as keyof Envelope]]))
 
 export const ENVELOPES: readonly { id: string; label: string; envelope: Envelope }[] = [
   { id: 'pluck', label: 'plucked', envelope: { attack: 0.003, decay: 0.7, sustain: 0, release: 0.4 } },

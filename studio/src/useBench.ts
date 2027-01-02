@@ -5,16 +5,17 @@ import {
   unpackProject, unpackSources, type BeatRange, type Changes, type Grid, type Stereo,
 } from '../../src/index.ts'
 import {
-  createArrangement, createPattern, renderNote, renderPatternNote, type Arrangement, type Instrument, type Note, type Pattern, type Preset,
+  createArrangement, createPattern, DRUM_LEVEL_RATE, renderNote, renderPatternNote, soloDrums, type Arrangement, type Instrument, type Note, type Pattern, type Preset,
 } from '../../src/synth/index.ts'
 import { download, pickFiles } from './browserFiles.ts'
 import {
-  areasFor, assetOf, audioFiles, benchCue, benchProject, cuttingBench, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, shareEffects, stemLabel, takenIds, usedSources, withCopy, withCut, withLoopBars, withDurations, withoutStem, type Area, type Bench,
-  type BenchStem,
+  areasFor, assetOf, audioFiles, benchCue, benchProject, cuttingBench, defaultPlays, editingBench, EMPTY_BENCH, isMade, projectBench, shareEffects, stemLabel, takenIds, listenedBench, usedSources, withCopy, withCut, withSolo, withLoopBars, withDurations, withoutStem, type Area, type Bench,
+  type BenchStem, type Listening,
 } from './bench.ts'
 import { demoLoops } from './demoLoops.ts'
 import type { Source, SourceChoice } from './ToneDialog.tsx'
 import { createLoops, type FileFormat } from './loops.ts'
+import { context as audioContext, output, peaksOf } from './output.ts'
 import { LOG_WARNING } from './palettes.ts'
 
 /** More than this between a file and whole bars is worth a warning. In seconds. */
@@ -22,7 +23,16 @@ const OFF_BY = 0.02
 const CLICK_VOLUME = 0.5
 export const START_VOLUME = 0.8
 
-const engine = createEngine({ volume: START_VOLUME })
+const engine = createEngine({ context: audioContext, destination: output, volume: START_VOLUME })
+/** What is heard of a stem by itself, for the scope. */
+export const stemNode = (id: string) => engine.listen(id)
+const peaks = new Map<string, () => readonly number[]>()
+/** How loud a stem is now. */
+export function stemPeaks(id: string): () => readonly number[] {
+  const known = peaks.get(id) ?? peaksOf(engine.listen(id))
+  peaks.set(id, known)
+  return known
+}
 const log = createLog()
 /** The audio files as they came, by the id of their stem, to be saved again. */
 const sources = new Map<string, Blob>()
@@ -76,7 +86,7 @@ function holdNote(instrument: Instrument, pitch: number): () => void {
   source.buffer = buffer
   const gain = context.createGain()
   gain.gain.value = loudness * LOOP_VOLUME
-  source.connect(gain).connect(context.destination)
+  source.connect(gain).connect(output)
   source.onended = () => gain.disconnect()
   source.start()
   return () => {
@@ -110,7 +120,7 @@ function trySounds(sounds: readonly Stereo[], volume = 1) {
   const gain = context.createGain()
   // Several are as loud together as they are in a loop.
   gain.gain.value = volume * loudness * LOOP_VOLUME * (sounds.length > 1 ? 0.7 : 1)
-  source.connect(gain).connect(context.destination)
+  source.connect(gain).connect(output)
   source.onended = () => gain.disconnect()
   source.start()
   hush = () => {
@@ -168,6 +178,8 @@ export interface Transport {
   onRange(range: BeatRange): void
 }
 
+const ALL_HEARD: Listening = { muted: new Set(), soloed: new Set() }
+
 export function useBench() {
   const [bench, setBench] = useState<Bench>(EMPTY_BENCH)
   const [inside, setInside] = useState<ReadonlySet<Area>>(new Set())
@@ -179,6 +191,9 @@ export function useBench() {
   /** The loop or arrangement that is on the screen. */
   const [editing, setEditing] = useState<string | null>(null)
   const [withOthers, setWithOthers] = useState(true)
+  const [listening, setListening] = useState<Listening>(ALL_HEARD)
+  /** The drums of one kit that are heard alone. */
+  const [drumSolo, setDrumSolo] = useState<{ id: string; drums: ReadonlySet<number> }>({ id: '', drums: new Set() })
   const [caret, setCaret] = useState(0)
   const [range, setRange] = useState<BeatRange | null>(null)
   const shown = bench.stems.find((stem) => stem.id === editing)
@@ -193,12 +208,18 @@ export function useBench() {
   const unsaved = bench !== saved && (bench.stems.length > 0 || bench.credits.trim() !== '')
 
   useEffect(
-    () => engine.setCue(benchCue(
-      cutAsset !== undefined ? cuttingBench(bench, cutAsset, cutting.from, cutting.bars) : editedId === undefined ? bench : editingBench(bench, editedId, hearOthers),
-    )),
-    [bench, editedId, hearOthers, cutAsset, cutting],
+    () => {
+      const heard = listenedBench(bench, listening)
+      engine.setCue(benchCue(
+        cutAsset !== undefined ? cuttingBench(heard, cutAsset, cutting.from, cutting.bars) : editedId === undefined ? heard : editingBench(heard, editedId, hearOthers),
+      ))
+    },
+    [bench, listening, editedId, hearOthers, cutAsset, cutting],
   )
-  useEffect(() => loops.update(bench), [bench])
+  useEffect(() => {
+    const pattern = bench.stems.find(({ id }) => id === drumSolo.id)?.pattern
+    loops.update(bench, pattern && drumSolo.drums.size > 0 ? new Map([[drumSolo.id, soloDrums(pattern, drumSolo.drums)]]) : undefined)
+  }, [bench, drumSolo])
 
   const change = (part: Partial<Bench>) => setBench((old) => withDurations({ ...old, ...part }))
   const changeStem = (id: string, part: Partial<Omit<BenchStem, 'id'>>) =>
@@ -215,6 +236,10 @@ export function useBench() {
   function show(id: string | null) {
     forgetPlace()
     setEditing(id)
+    setDrumSolo({ id: '', drums: new Set() })
+    // What is worked on has to be heard.
+    if (id === null) return
+    setListening(({ muted, soloed }) => ({ muted: new Set([...muted].filter((one) => one !== id)), soloed: soloed.has(id) ? soloed : new Set() }))
   }
 
   /** After an edit that may have made it shorter than the place that was chosen. */
@@ -300,6 +325,7 @@ export function useBench() {
     engine.stop()
     engine.reset()
     setInside(new Set())
+    setListening(ALL_HEARD)
     show(null)
     for (const id of takenIds(bench)) {
       engine.removeAudio(id)
@@ -312,7 +338,7 @@ export function useBench() {
   async function open(file: File) {
     setLoading(true)
     try {
-      const { project, audio } = await unpackProject(file)
+      const { project, audio, isOld } = await unpackProject(file)
       const cutFrom = await unpackSources(file, project)
       // Everything is tried before anything is replaced, so a bad file costs nothing.
       const buffers = await Promise.all(
@@ -324,7 +350,8 @@ export function useBench() {
       for (const { id, file } of project.sources ?? []) toneSources.set(id, { file, blob: cutFrom.get(id) as Blob })
       await Promise.all(buffers.map(([id, buffer]) => engine.setAudio(id, buffer)))
       // In a file without a known length, the tail is mixed into the start. It is written again.
-      for (const { id, file } of project.assets) if (project.cues[0]?.stems.some((stem) => stem.id === id && stem.bars)) loops.opened(next, id, file)
+      // So are those of an older studio, where the same settings sounded a little different.
+      if (!isOld) for (const { id, file } of project.assets) if (project.cues[0]?.stems.some((stem) => stem.id === id && stem.bars)) loops.opened(next, id, file)
       setBench(next)
       setSaved(next)
       log.add(`opened ${file.name}: ${next.stems.length} stems`)
@@ -444,6 +471,13 @@ export function useBench() {
     log,
     change,
     changeStem,
+
+    listening,
+    toggleMute: (id: string) => setListening((old) => ({ ...old, muted: withSolo(old.muted, id, true) })),
+    toggleSolo: (id: string, isMore: boolean) => setListening((old) => ({ ...old, soloed: withSolo(old.soloed, id, isMore) })),
+    /** The drums that are heard alone in the kit that is edited. */
+    drumSolo: drumSolo.drums,
+    toggleDrumSolo: (id: string, drum: number, isMore: boolean) => setDrumSolo((old) => ({ id, drums: withSolo(old.id === id ? old.drums : new Set<number>(), drum, isMore) })),
 
     /** The stem on the screen of notes, if any. */
     edited,
@@ -633,6 +667,14 @@ export const setClick = (isOn: boolean) => engine.setClick(isOn ? CLICK_VOLUME :
 export function playedNow(beatsPerBar: number): { beats: number | null; time: number; countIn: number } {
   const { position, bars, time, countIn } = engine.snapshot()
   return { countIn: countIn ?? 0, beats: position && (position.loop * bars + position.bar) * beatsPerBar + position.beat + position.phase, time }
+}
+
+/** How loud a drum of a loop is now, by its sound alone: the kit is one recording to the engine. */
+export function drumLevel(id: string, drum: number, { bpm, beatsPerBar }: Grid): number {
+  const levels = loops.levels(id)?.[drum]
+  const { beats, countIn } = playedNow(beatsPerBar)
+  if (!levels || beats === null || countIn > 0) return 0
+  return levels[Math.floor(((beats * 60) / bpm) * DRUM_LEVEL_RATE) % levels.length] ?? 0
 }
 
 export interface LiveStem {

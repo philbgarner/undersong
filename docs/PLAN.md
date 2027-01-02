@@ -21,11 +21,14 @@
      another one.
    - Loops cut out of one recording (done): picked by their beats in a picture of the sound, and played from the one file. Not yet: a recording
      at another tempo than the project, or loops that are not whole bars.
+   - Meters, a scope, a mixer and windows that can be docked (done). Mute and solo of stems are only for listening. Not yet: the echo and
+     reverb of loops made here as live effects, which would let them ring on also where a loop is left in the middle.
    - Saving them as ogg (done): measured in Chromium only. Other browsers get WAV if they have no Opus encoder.
 5. **ac-dc-edit** plays projects since `v0.1.0`, and there the map designer chooses which arrangements and stems of a piece play
-   on a level. It needs `v0.3.0` for version 2 of the project format, the only one that the studio writes and reads,
+   on a level. It needs `v0.3.0` for version 2 of the project format,
    `v0.4.0` for stems that are silent in one area (older ones ignore that), and `v0.5.0` for loops cut out of a recording
-   (`from` of a stem; older ones play the recording from its start instead). A change of the format needs a new release
+   (`from` of a stem; older ones play the recording from its start instead). It needs `v0.6.0` for version 3 of the
+   format, which the studio writes now (versions 2 and 3 can be read). A change of the format needs a new release
    for it at the same time.
 6. **Later:** one-shot stingers, tempo changes, effects that change with the area, playing an arrangement by hand.
 

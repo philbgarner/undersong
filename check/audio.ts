@@ -251,17 +251,18 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     // The same noise every time.
     let seed = 1
     const noise = buffer(8, (data) => data.forEach((_, i) => (data[i] = (seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5)))
-    const wet = updateStem(area('now', 0.01), 'a', { reverb: { ...DEFAULT_REVERB, amount: 1, seconds: 1.5 } })
-    const run = (last: Moment) => render(wet, { a: noise }, 6, [[0.2, enter], last])
+    // All of noise comes back only from a room that takes no highs away.
+    const wet = (highCut: number) => updateStem(area('now', 0.01), 'a', { reverb: { ...DEFAULT_REVERB, amount: 1, seconds: 1.5, highCut } })
+    const run = (last: Moment, highCut = 20_000) => render(wet(highCut), { a: noise }, 6, [[0.2, enter], last])
     const level = (sound: Float32Array, from: number) => {
       const part = sound.subarray(RATE * from, RATE * (from + 0.2))
       return Math.sqrt(part.reduce((sum, one) => sum + one * one, 0) / part.length)
     }
-    const [left, stopped] = await Promise.all([run([3, leave]), run([3, (engine) => engine.stop()])])
-    const got = [level(left, 2.5), level(left, 3.05), level(left, 3.5), level(left, 5.5), level(stopped, 3.1)]
+    const [left, stopped, dark] = await Promise.all([run([3, leave]), run([3, (engine) => engine.stop()]), run([3, leave], 1000)])
+    const got = [level(left, 2.5), level(left, 3.05), level(left, 3.5), level(left, 5.5), level(stopped, 3.1), level(dark, 3.05)]
     const dry = 0.5 / Math.sqrt(3)
-    const ok = got[0]! > dry * 1.2 && got[0]! < dry * 1.7 && got[1]! > dry * 0.25 && got[2]! < got[1]! && got[2]! > 0.005 && got[3]! < 0.001 && got[4]! < 1e-4
-    return { ok, detail: `with the sound, just after, later, at the end, stopped: ${got.map((one) => one.toFixed(4)).join(', ')}` }
+    const ok = got[0]! > dry * 1.2 && got[0]! < dry * 1.7 && got[1]! > dry * 0.25 && got[2]! < got[1]! && got[2]! > 0.005 && got[3]! < 0.001 && got[4]! < 1e-4 && got[5]! > 0.005 && got[5]! < got[1]! / 2
+    return { ok, detail: `with the sound, just after, later, at the end, stopped, and just after with a dark one: ${got.map((one) => one.toFixed(4)).join(', ')}` }
   },
   async 'filters sound the same in the engine and in an arrangement'() {
     let seed = 1
@@ -340,6 +341,48 @@ const checks: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {
     const loudest = (from: number, to: number) => read.getChannelData(0).slice(from * OPUS_RATE, to * OPUS_RATE).reduce((most, one) => Math.max(most, Math.abs(one)), 0)
     const ok = off < 0.001 && isLength(read.length, whole[0].length, OPUS_RATE) && loudest(0, 0.5) < 1e-3 && loudest(2, 2.1) > 0.02
     return { ok, detail: `${got.map((one) => one.toFixed(2)).join(', ')}. The ogg: ${loudest(0, 0.5).toExponential(1)} at the start, ${loudest(2, 2.1).toFixed(2)} after its bar, ${read.length - whole[0].length} samples too long, off by ${off.toExponential(1)}` }
+  },
+  async 'a loop that is left at its end rings on over the next one, which starts clean'() {
+    // Section a is a loop of 4 bars at 0.2, and 0.5 more in its first quarter once it has been played. Section b is the same at 0.1 and 0.3.
+    const rounds = (seconds: number, low: number, more: number) => [buffer(seconds, (data) => data.forEach((_, i) => (data[i] = i < data.length / 4 ? low + more : low))), buffer(seconds, (data) => data.fill(low))] as const
+    const [[a, firstA], [b, firstB]] = [rounds(8, 0.2, 0.5), rounds(4, 0.1, 0.3)]
+    const play = (quantize: 'bar' | 'loop', moments: Moment[]) => render(twoSections(quantize), { a, b }, 14, moments, { a: firstA, b: firstB })
+    const left = await play('loop', [[3, enter]])
+    const stayed = await play('loop', [[3, enter], [5, leave]])
+    const onBar = await play('bar', [[3, enter]])
+    // A stem that belongs to no section, left by itself.
+    const alone = addRule({ ...area('loop', 0.02), initial: 'in' }, { on: 'go', state: 'none', quantize: 'loop', fade: 0.02 })
+    const single = await render({ ...alone, states: [...alone.states, { id: 'none', name: 'none', mix: { a: 0 }, priority: 1 }] } as Cue, { a }, 12, [[3, (engine) => engine.send('go')]], { a: firstA })
+    const got = [
+      ...[7, 8.2, 10, 11, 12.3].map((time) => value(left, time)), ...[7, 8.2, 10, 11].map((time) => value(stayed, time)),
+      ...[4, 4.1 + 0.175, 5].map((time) => value(onBar, time)), ...[7, 8.2, 10, 11].map((time) => value(single, time)),
+    ]
+    const expected = [0.2, 0.6, 0.6, 0.1, 0.4, 0.2, 0.7, 0.7, 0.2, 0.2, 0.2, 0.1, 0.2, 0.5, 0.5, 0]
+    const off = Math.max(...got.map((one, i) => Math.abs(one - (expected[i] ?? 0))))
+    return { ok: off < 0.002, detail: got.map((one) => one.toFixed(2)).join(', ') }
+  },
+  async 'what is listened to is what the stem adds, with its fades and its tail'() {
+    const sound = buffer(8, (data) => data.forEach((_, i) => (data[i] = i < data.length / 4 ? 0.7 : 0.2)))
+    const audio = { a: sound, b: constant(4) }
+    const firsts = { a: buffer(8, (data) => data.fill(0.2)) }
+    const cue = updateStem(twoSections('loop'), 'a', { volume: 0.5 })
+    const through = async (id: string | null) => {
+      const context = new OfflineAudioContext(1, 12 * RATE, RATE)
+      const engine = createEngine({ context, volume: id === null ? 1 : 0 })
+      // One before the music, which goes on through the change of section.
+      if (id !== null) engine.listen(id).connect(context.destination)
+      engine.setCue(cue)
+      for (const [key, one] of Object.entries(audio)) await engine.setAudio(key, one, firsts[key as 'a'])
+      engine.start()
+      void context.suspend(3).then(async () => {
+        engine.send('enter')
+        await context.resume()
+      })
+      return (await context.startRendering()).getChannelData(0)
+    }
+    const [all, a, b] = [await through(null), await through('a'), await through('b')]
+    const off = all.reduce((most, one, i) => Math.max(most, Math.abs(one - (a[i] ?? 0) - (b[i] ?? 0))), 0)
+    return { ok: off < 1e-5 && Math.abs(value(a, 9) - 0.25) < 0.001, detail: `together off by ${off.toExponential(1)}, the tail at ${value(a, 9).toFixed(3)}` }
   },
   async 'with its first round, a loop still has no seam'() {
     const { loop, first } = renderRounds(putNote(createPattern(PRESETS.find(({ id }) => id === 'pad')!, { bars: 1 }), { step: 12, length: 4, pitch: 57, volume: 1 }), { bpm: 120, beatsPerBar: 4 }, RATE)

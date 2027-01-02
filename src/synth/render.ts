@@ -1,5 +1,5 @@
 // Turns a pattern into samples. Plain arithmetic, so the same pattern always gives the same loop.
-import { echo, echoRepeats, reverb, type Stereo } from '../effects/effects.ts'
+import { echo, echoRepeats, echoSeconds, reverb, type Stereo } from '../effects/effects.ts'
 import { withoutSilence } from '../effects/tail.ts'
 import { barSeconds, beatSeconds } from '../engine/clock.ts'
 import type { Grid } from '../model/types.ts'
@@ -81,13 +81,23 @@ interface Shaping {
   gain?(time: number): number
   /** When it is silent, whatever is left of it. */
   end?: number
+  /** How long the noise is held, where that isn't as long as the waves. */
+  noiseHeld?: number
+}
+
+/** The volume over the seconds of a note that is held for `held` of them. */
+function envelopeOf(attack: number, decay: number, sustain: number, release: number, held: number): (time: number) => number {
+  const level = (time: number) => (time < attack ? time / attack : sustain + (1 - sustain) * Math.exp((-FALL * (time - attack)) / decay))
+  const atRelease = level(held)
+  return (time) => (time <= held ? level(time) : atRelease * Math.max(0, 1 - (time - held) / release) ** 2)
 }
 
 /** One note that is held for `held` seconds, with what it sounds like after that. */
 export function renderNote(instrument: Instrument, pitch: number, held: number, sampleRate: number, shaping: Shaping = {}): Stereo {
-  const { wave, second, noise, metal, attack, decay, sustain, release, resonance } = instrument
-  const { bend, gain: shape, end = Infinity } = shaping
-  const length = Math.max(1, Math.ceil(Math.min(held + release, end) * sampleRate))
+  const { wave, second, waves, noise, metal, decay, resonance } = instrument
+  const { bend, gain: shape, end = Infinity, noiseHeld = held } = shaping
+  const rings = Math.max(held + instrument.release, noise > 0 ? noiseHeld + instrument.noiseRelease : 0)
+  const length = Math.max(1, Math.ceil(Math.min(rings, end) * sampleRate))
   const left = new Float32Array(length)
   const right = new Float32Array(length)
   const hiss = noiseSource(pitch + 1)
@@ -104,9 +114,8 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
   // Two waves that differ go to two sides.
   const near = second > 0 && instrument.detune > 0 ? (1 + WIDTH) / 2 : 0.5
   const pan = [Math.sqrt(near * 2), Math.sqrt((1 - near) * 2)] as const
-  const level = (time: number) =>
-    time < attack ? time / attack : sustain + (1 - sustain) * Math.exp((-FALL * (time - attack)) / decay)
-  const atRelease = level(held)
+  const waveLevel = envelopeOf(instrument.attack, decay, instrument.sustain, instrument.release, held)
+  const noiseLevel = envelopeOf(instrument.noiseAttack, instrument.noiseDecay, instrument.noiseSustain, instrument.noiseRelease, noiseHeld)
   const damp = 2 - 1.85 * resonance
 
   let first = 0
@@ -116,6 +125,8 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
   let g = 0
   // The two halves of the filter's memory, for each side.
   let [l1, l2, r1, r2] = [0, 0, 0, 0]
+  // The noise has a filter of its own, as its volume moves by itself after that. It is the same on both sides.
+  let [n1, n2, lowsNoise] = [0, 0, 0]
   let [lowsLeft, lowsRight] = [0, 0]
   const follow = 1 - Math.exp((-2 * Math.PI * instrument.lowCut) / sampleRate)
   for (let i = 0; i < length; i++) {
@@ -131,33 +142,40 @@ export function renderNote(instrument: Instrument, pitch: number, held: number, 
     const byFirst = by * ratios[0] * part
     const byOther = Math.min(0.45, by * ratios[1]) * part
     const metallic = metal > 0 ? metal * METAL_DEPTH * Math.exp((-FALL * time) / decay / 0.6) * Math.sin(2 * Math.PI * overtone) : 0
-    const a = sample(wave, metal > 0 ? fraction(first + metallic * part) : first, byFirst, table) * (1 - noise)
-    const b = second > 0 ? sample(wave, other, byOther, table) * second * (1 - noise) : 0
-    const c = noise > 0 ? hiss() * noise : 0
+    const a = sample(wave, metal > 0 ? fraction(first + metallic * part) : first, byFirst, table) * waves
+    const b = second > 0 ? sample(wave, other, byOther, table) * second * waves : 0
     first = fraction(first + byFirst)
     other = fraction(other + byOther)
     overtone = fraction(overtone + by * ratios[0] * METAL_RATIO)
 
-    const over = time - held
-    const envelope = over <= 0 ? level(time) : atRelease * (1 - over / release) ** 2
-    const gain = loudness * envelope * (shape ? shape(time) : 1) * Math.min(1, (end - time) / CUT_FADE)
+    const loud = loudness * (shape ? shape(time) : 1) * Math.min(1, (end - time) / CUT_FADE)
+    const gain = loud * waveLevel(time)
 
     // A state-variable low-pass, which stays calm while its cutoff moves.
     const share = 1 / (1 + g * (g + damp))
-    const inLeft = a * pan[0] + b * pan[1] + c
+    const inLeft = a * pan[0] + b * pan[1]
     const bandLeft = share * (g * (inLeft - l2) + l1)
     const lowLeft = l2 + g * bandLeft
     l1 = 2 * bandLeft - l1
     l2 = 2 * lowLeft - l2
     lowsLeft += (lowLeft - lowsLeft) * follow
-    left[i] = (lowLeft - lowsLeft) * gain
-    const inRight = a * pan[1] + b * pan[0] + c
+    const inRight = a * pan[1] + b * pan[0]
     const bandRight = share * (g * (inRight - r2) + r1)
     const lowRight = r2 + g * bandRight
     r1 = 2 * bandRight - r1
     r2 = 2 * lowRight - r2
     lowsRight += (lowRight - lowsRight) * follow
-    right[i] = (lowRight - lowsRight) * gain
+    let hissing = 0
+    if (noise > 0) {
+      const band = share * (g * (hiss() * noise - n2) + n1)
+      const low = n2 + g * band
+      n1 = 2 * band - n1
+      n2 = 2 * low - n2
+      lowsNoise += (low - lowsNoise) * follow
+      hissing = (low - lowsNoise) * loud * noiseLevel(time)
+    }
+    left[i] = (lowLeft - lowsLeft) * gain + hissing
+    right[i] = (lowRight - lowsRight) * gain + hissing
   }
   return [left, right]
 }
@@ -179,9 +197,12 @@ export function renderPatternNote(pattern: Pattern, note: Note, grid: Grid, samp
   const steps = patternSteps(pattern, grid)
   const beat = beatSeconds(grid)
   const lasts = (Math.min(note.length, steps - note.step) * beat) / pattern.stepsPerBeat
-  const held = drum ? instrument.attack + instrument.decay : lasts
+  // A drum is held until it has died away, its noise and the rest each in their own time.
+  const [wavesHeld, noiseHeld] = drum ? [instrument.attack + instrument.decay, instrument.noiseAttack + instrument.noiseDecay] : [lasts, lasts]
+  const held = drum && instrument.noise > 0 ? Math.max(wavesHeld, noiseHeld) : wavesHeld
   const { kind, amount = 0 } = note.effect ?? {}
-  const render = (shaping?: Shaping, seconds = held) => renderNote(instrument, pitch, seconds, sampleRate, shaping)
+  const render = (shaping?: Shaping, seconds = held) =>
+    drum ? renderNote(instrument, pitch, wavesHeld, sampleRate, { ...shaping, noiseHeld }) : renderNote(instrument, pitch, seconds, sampleRate, shaping)
   /** Several sounds, each from its own time on. */
   const inOrder = (sounds: readonly { at: number; sound: Stereo }[]): Stereo => {
     const placed = sounds.map(({ at, sound }) => ({ first: Math.round(at * sampleRate), sound }))
@@ -258,7 +279,7 @@ function finish({ dry, toEcho, toReverb }: Buses, pattern: Pattern, grid: Grid, 
   const { echo: repeats, reverb: room } = pattern
   const wet: { amount: number; sides: readonly Float32Array[] }[] = []
   if (hasSend(pattern, 'echo')) {
-    const seconds = repeats.beats * beatSeconds(grid)
+    const seconds = echoSeconds(repeats, beatSeconds(grid))
     wet.push({ amount: repeats.amount, sides: toEcho.map((side) => (isLoop ? loopEcho : echo)(side, sampleRate, seconds, repeats.repeat)) })
   }
   if (hasSend(pattern, 'reverb')) {
@@ -274,6 +295,7 @@ interface Placed {
   /** In samples, not always a whole number. */
   start: number
   volume: number
+  pitch: number
   drum: Drum | undefined
 }
 
@@ -285,7 +307,7 @@ function placeNotes(pattern: Pattern, grid: Grid, sampleRate: number): Placed[] 
   const steps = patternSteps(pattern, grid)
   const stepSeconds = barSeconds(grid) / (grid.beatsPerBar * pattern.stepsPerBeat)
   const known = new Map<string, Stereo>()
-  return pattern.notes.filter(({ step }) => step < steps).map((note) => {
+  return pattern.notes.filter(({ step, pitch }) => step < steps && !drums?.[pitch]?.muted).map((note) => {
     const { step, length, pitch, volume, effect } = note
     const held = Math.min(length, steps - step)
     // Nearly all notes sound like another one, and are made only once. A slide also depends on the note before.
@@ -293,7 +315,7 @@ function placeNotes(pattern: Pattern, grid: Grid, sampleRate: number): Placed[] 
     const key = `${pitch}/${drums ? 0 : held}${how}`
     const sound = known.get(key) ?? renderPatternNote(pattern, note, grid, sampleRate)
     known.set(key, sound)
-    return { sound, start: step * stepSeconds * sampleRate, volume, drum: drums?.[pitch] }
+    return { sound, start: step * stepSeconds * sampleRate, volume, pitch, drum: drums?.[pitch] }
   })
 }
 
@@ -343,7 +365,7 @@ export function renderWithTail(pattern: Pattern, grid: Grid, sampleRate: number)
   const { echo: repeats, reverb: room } = pattern
   const frames = Math.ceil(patternSeconds(pattern, grid) * sampleRate - 1e-3)
   const dry = notes.reduce((end, { sound, start }) => Math.max(end, Math.round(start) + sound[0].length), frames)
-  const wet = Math.max(hasSend(pattern, 'echo') ? repeats.beats * beatSeconds(grid) * echoRepeats(repeats.repeat) : 0, hasSend(pattern, 'reverb') ? room.seconds : 0)
+  const wet = Math.max(hasSend(pattern, 'echo') ? echoSeconds(repeats, beatSeconds(grid)) * echoRepeats(repeats.repeat) : 0, hasSend(pattern, 'reverb') ? room.seconds : 0)
   const buses = emptyBuses(pattern, dry + Math.ceil(wet * sampleRate))
   for (const note of notes) addNote(buses, note, Math.round(note.start), 0, note.sound[0].length)
   return withoutSilence(finish(buses, pattern, grid, sampleRate, false), frames)
@@ -354,6 +376,38 @@ export function renderWithTail(pattern: Pattern, grid: Grid, sampleRate: number)
  * is that of its bars, up to the next whole sample. Throws on a pattern that validatePattern rejects.
  */
 export const renderPattern = (pattern: Pattern, grid: Grid, sampleRate: number): Stereo => build(pattern, grid, sampleRate, false).loop
+
+/** How many levels of a drum there are for each second of its loop. */
+export const DRUM_LEVEL_RATE = 60
+
+/**
+ * How loud each drum of a kit is over its loop, for a meter: its highest sample in every part of it, from 0 to about 1. Without the echo
+ * and the reverb, which the drums share. Empty without drums.
+ */
+export function drumLevels(pattern: Pattern, grid: Grid, sampleRate: number): Float32Array[] {
+  const count = Math.max(1, Math.ceil(patternSeconds(pattern, grid) * DRUM_LEVEL_RATE - 1e-3))
+  const levels = (pattern.drums ?? []).map(() => new Float32Array(count))
+  const peaks = new Map<Stereo, Float32Array>()
+  const size = sampleRate / DRUM_LEVEL_RATE
+  for (const { sound, start, volume, pitch } of pattern.drums ? placeNotes(pattern, grid, sampleRate) : []) {
+    let peak = peaks.get(sound)
+    if (!peak) {
+      peak = new Float32Array(Math.ceil(sound[0].length / size))
+      for (const side of sound) side.forEach((value, i) => {
+        const at = Math.floor(i / size)
+        ;(peak as Float32Array)[at] = Math.max((peak as Float32Array)[at] as number, Math.abs(value))
+      })
+      peaks.set(sound, peak)
+    }
+    const level = levels[pitch] as Float32Array
+    const from = Math.round(start / size)
+    peak.forEach((value, i) => {
+      const at = (from + i) % count
+      level[at] = Math.max(level[at] as number, value * volume)
+    })
+  }
+  return levels
+}
 
 /** The same, and next to it the first time around, for a player that can tell them apart, as the engine can. */
 export function renderRounds(pattern: Pattern, grid: Grid, sampleRate: number): Rounds {

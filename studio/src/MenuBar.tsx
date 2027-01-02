@@ -1,6 +1,6 @@
 // A menu bar as in a DOS program. Click a title or press Alt and its first letter; F10 opens the first. While a menu is
 // open, Left and Right, or the mouse over another title, go to the next one.
-import { useCallback, useEffect, useEffectEvent, useMemo, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { anchorRect, type CellPainter, type ListItem, type UiNode } from 'atomic-tui'
 import { Button, Draw, Label, Menu, Row, Spacer, Stack, useShortcut, useTheme, useTui } from 'atomic-tui/react'
 
@@ -16,6 +16,8 @@ export interface MenuBarProps {
   onSelect(id: string): void
   /** At the right end. */
   status: string
+  /** Before that. */
+  children?: ReactNode
 }
 
 /** What the open menu bar does with the keys and the mouse. */
@@ -39,7 +41,7 @@ function Title({ title, anchor, open, onOpen }: { title: string; anchor: Anchor;
   )
 }
 
-export function MenuBar({ menus, onSelect, status }: MenuBarProps) {
+export function MenuBar({ menus, onSelect, status, children }: MenuBarProps) {
   const tui = useTui()
   const { colors } = useTheme()
   const [open, setOpen] = useState<number | null>(null)
@@ -81,7 +83,8 @@ export function MenuBar({ menus, onSelect, status }: MenuBarProps) {
           <Title key={title} title={title} anchor={anchors[i]!} open={open === i} onOpen={() => setOpen(i)} />
         ))}
         <Spacer />
-        <Label>{`${status} `}</Label>
+        {children}
+        <Label>{` ${status} `}</Label>
       </Row>
       {menus.map(({ title, items }, i) => (
         <Menu

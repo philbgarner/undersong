@@ -10,12 +10,17 @@ export const INSTRUMENT_RANGES: Readonly<Record<Exclude<keyof Instrument, 'wave'
   second: { min: 0, max: 1 },
   interval: { min: -24, max: 24 },
   detune: { min: 0, max: 50 },
+  waves: { min: 0, max: 1 },
   noise: { min: 0, max: 1 },
   metal: { min: 0, max: 1 },
   attack: { min: 0.001, max: 3 },
   decay: { min: 0.01, max: 6 },
   sustain: { min: 0, max: 1 },
   release: { min: 0.01, max: 6 },
+  noiseAttack: { min: 0.001, max: 3 },
+  noiseDecay: { min: 0.01, max: 6 },
+  noiseSustain: { min: 0, max: 1 },
+  noiseRelease: { min: 0.01, max: 6 },
   cutoff: { min: 60, max: 18_000 },
   lowCut: { min: 5, max: 9000 },
   resonance: { min: 0, max: 1 },
@@ -28,28 +33,33 @@ export const INSTRUMENT_RANGES: Readonly<Record<Exclude<keyof Instrument, 'wave'
   volume: { min: 0, max: 1 },
 }
 
-const PLAIN: Instrument = {
-  wave: 'sine', second: 0, interval: 0, detune: 0, noise: 0, metal: 0, attack: 0.003, decay: 0.4, sustain: 0.5, release: 0.15,
+/** What `make` fills in: the noise comes and goes with the waves, unless it says otherwise. */
+type Plain = Omit<Instrument, 'noiseAttack' | 'noiseDecay' | 'noiseSustain' | 'noiseRelease'>
+const PLAIN: Plain = {
+  wave: 'sine', second: 0, interval: 0, detune: 0, waves: 1, noise: 0, metal: 0, attack: 0.003, decay: 0.4, sustain: 0.5, release: 0.15,
   cutoff: 12_000, lowCut: 20, resonance: 0, sweep: 0, sweepTime: 0.2, drop: 0, dropTime: 0.05, wobble: 0, wobbleRate: 5, volume: 0.5,
 }
-const make = (change: Partial<Instrument>): Instrument => ({ ...PLAIN, ...change })
+const make = (change: Partial<Instrument>): Instrument => {
+  const all = { ...PLAIN, ...change }
+  return { ...all, noiseAttack: all.attack, noiseDecay: all.decay, noiseSustain: all.sustain, noiseRelease: all.release, ...change }
+}
 const hit = (change: Partial<Instrument>) => make({ attack: 0.001, sustain: 0, release: 0.02, ...change })
 
 const WARM_KIT: readonly Drum[] = [
   { name: 'Kick', pitch: 31, instrument: hit({ decay: 0.42, drop: 30, dropTime: 0.07, cutoff: 3000, volume: 0.75 }), echo: 0, reverb: 0.12 },
-  { name: 'Snare', pitch: 54, instrument: hit({ wave: 'triangle', noise: 0.65, decay: 0.24, drop: 7, dropTime: 0.04, cutoff: 8500, lowCut: 180, volume: 1 }), echo: 0, reverb: 0.12 },
-  { name: 'Rim', pitch: 79, instrument: hit({ wave: 'triangle', metal: 0.4, noise: 0.15, decay: 0.05, cutoff: 6000, lowCut: 300, volume: 0.7 }), echo: 0, reverb: 0.12 },
-  { name: 'Hat', pitch: 90, instrument: hit({ wave: 'square', noise: 0.92, metal: 0.6, decay: 0.08, cutoff: 15_000, lowCut: 3000, volume: 0.85 }), echo: 0, reverb: 0.12 },
-  { name: 'Open hat', pitch: 90, instrument: hit({ wave: 'square', noise: 0.92, metal: 0.6, decay: 0.32, cutoff: 14_000, lowCut: 3000, volume: 0.65 }), echo: 0, reverb: 0.12 },
-  { name: 'Low tom', pitch: 43, instrument: hit({ decay: 0.4, drop: 9, dropTime: 0.1, noise: 0.04, cutoff: 2500, volume: 0.6 }), echo: 0, reverb: 0.12 },
-  { name: 'High tom', pitch: 50, instrument: hit({ decay: 0.32, drop: 9, dropTime: 0.09, noise: 0.04, cutoff: 3000, volume: 0.55 }), echo: 0, reverb: 0.12 },
+  { name: 'Snare', pitch: 54, instrument: hit({ wave: 'triangle', waves: 0.35, noise: 0.65, decay: 0.24, drop: 7, dropTime: 0.04, cutoff: 8500, lowCut: 180, volume: 1 }), echo: 0, reverb: 0.12 },
+  { name: 'Rim', pitch: 79, instrument: hit({ wave: 'triangle', metal: 0.4, waves: 0.85, noise: 0.15, decay: 0.05, cutoff: 6000, lowCut: 300, volume: 0.7 }), echo: 0, reverb: 0.12 },
+  { name: 'Hat', pitch: 90, instrument: hit({ wave: 'square', waves: 0.08, noise: 0.92, metal: 0.6, decay: 0.08, cutoff: 15_000, lowCut: 3000, volume: 0.85 }), echo: 0, reverb: 0.12 },
+  { name: 'Open hat', pitch: 90, instrument: hit({ wave: 'square', waves: 0.08, noise: 0.92, metal: 0.6, decay: 0.32, cutoff: 14_000, lowCut: 3000, volume: 0.65 }), echo: 0, reverb: 0.12 },
+  { name: 'Low tom', pitch: 43, instrument: hit({ decay: 0.4, drop: 9, dropTime: 0.1, waves: 0.96, noise: 0.04, cutoff: 2500, volume: 0.6 }), echo: 0, reverb: 0.12 },
+  { name: 'High tom', pitch: 50, instrument: hit({ decay: 0.32, drop: 9, dropTime: 0.09, waves: 0.96, noise: 0.04, cutoff: 3000, volume: 0.55 }), echo: 0, reverb: 0.12 },
 ]
 
 const CHIP_KIT: readonly Drum[] = [
   { name: 'Kick', pitch: 33, instrument: hit({ wave: 'triangle', decay: 0.2, drop: 36, dropTime: 0.06, volume: 0.8 }), echo: 0, reverb: 0 },
-  { name: 'Snare', pitch: 60, instrument: hit({ wave: 'square', noise: 0.85, decay: 0.14, drop: 12, dropTime: 0.03, cutoff: 12_000, lowCut: 150, volume: 0.65 }), echo: 0, reverb: 0 },
-  { name: 'Hat', pitch: 96, instrument: hit({ noise: 1, decay: 0.035, cutoff: 16_000, lowCut: 4000, volume: 0.45 }), echo: 0, reverb: 0 },
-  { name: 'Open hat', pitch: 96, instrument: hit({ noise: 1, decay: 0.16, cutoff: 16_000, lowCut: 4000, volume: 0.4 }), echo: 0, reverb: 0 },
+  { name: 'Snare', pitch: 60, instrument: hit({ wave: 'square', waves: 0.15, noise: 0.85, decay: 0.14, drop: 12, dropTime: 0.03, cutoff: 12_000, lowCut: 150, volume: 0.65 }), echo: 0, reverb: 0 },
+  { name: 'Hat', pitch: 96, instrument: hit({ waves: 0, noise: 1, decay: 0.035, cutoff: 16_000, lowCut: 4000, volume: 0.45 }), echo: 0, reverb: 0 },
+  { name: 'Open hat', pitch: 96, instrument: hit({ waves: 0, noise: 1, decay: 0.16, cutoff: 16_000, lowCut: 4000, volume: 0.4 }), echo: 0, reverb: 0 },
   { name: 'Tom', pitch: 48, instrument: hit({ wave: 'triangle', decay: 0.18, drop: 14, dropTime: 0.1, volume: 0.6 }), echo: 0, reverb: 0 },
   { name: 'Zap', pitch: 69, instrument: hit({ wave: 'square', decay: 0.12, drop: 30, dropTime: 0.1, cutoff: 9000, volume: 0.25 }), echo: 0, reverb: 0 },
 ]

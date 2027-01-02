@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addRule, DEFAULT_ECHO, DEFAULT_REVERB, parseProject, serializeProject, heardSounds, validateCue } from '../../src/index.ts'
 import { createArrangement, createPattern, PRESETS, setHeard } from '../../src/synth/index.ts'
+import { listenedBench, withSolo } from './bench.ts'
 import { arrangementsWith, assetOf, cuttingBench, cutsFrom, doubled, effectsOf, shareEffects, withLoopBars, withCopy, withCut, withoutStem } from './bench.ts'
 import { areasFor, audioFiles, benchCue, benchProject, defaultPlays, EMPTY_BENCH, editingBench, projectBench, stemTree, stemLabel, stemSource, withDurations, type Bench, type BenchStem, type Plays } from './bench.ts'
 
@@ -16,9 +17,27 @@ it('makes a cue that can be played', () => {
   expect(loops.states.slice(0, 3).map((state) => state.section)).toEqual(['always', 'area-1', undefined])
 })
 
+it('mutes and solos only what is listened to', () => {
+  const stem = (id: string, more: Partial<BenchStem> = {}): BenchStem => ({ id, name: id, duration: 8, volume: 0.5, plays: 'always', echo: DEFAULT_ECHO, reverb: DEFAULT_REVERB, ...more })
+  const arrangement = { bars: 4, tracks: ['a', 'b'].map((one) => ({ stem: one, volume: 0.8, bars: [0] })) }
+  const bench: Bench = { ...EMPTY_BENCH, stems: [stem('a'), stem('b'), stem('c'), stem('mix', { arrangement })] }
+  const heard = (muted: string[], soloed: string[]) => {
+    const { stems } = listenedBench(bench, { muted: new Set(muted), soloed: new Set(soloed) })
+    return [...stems.map(({ volume }) => volume), ...(stems[3]?.arrangement?.tracks.map(({ volume }) => volume) ?? [])]
+  }
+  expect(listenedBench(bench, { muted: new Set(), soloed: new Set() })).toBe(bench)
+  expect(heard(['a'], [])).toEqual([0, 0.5, 0.5, 0.5, 0, 0.8])
+  // For the sake of a stem in it, the arrangement is heard too, without the others.
+  expect(heard([], ['a'])).toEqual([0.5, 0, 0, 0.5, 0.8, 0])
+  expect(heard(['b'], ['mix'])).toEqual([0, 0, 0, 0.5, 0.8, 0])
+  expect(heard(['a'], ['a'])[0]).toBe(0)
+  const one = new Set(['a'])
+  expect([withSolo(one, 'b', false), withSolo(one, 'a', false), withSolo(one, 'b', true), withSolo(new Set(['a', 'b']), 'b', true)].map((all) => [...all])).toEqual([['b'], [], ['a', 'b'], ['a']])
+})
+
 it('comes back from a saved project as it was', () => {
   const stems = (['always', '1', 'never', '3', '1'] as Plays[]).map((plays, i) => ({
-    id: `s${i}`, name: 'same', file: `${i}.ogg`, duration: 8 * (i + 1), volume: 0.5, plays, echo: { ...DEFAULT_ECHO, amount: i / 10 }, reverb: i === 2 ? { amount: 1, seconds: 3, size: 2, tone: 0.4 } : DEFAULT_REVERB,
+    id: `s${i}`, name: 'same', file: `${i}.ogg`, duration: 8 * (i + 1), volume: 0.5, plays, echo: { ...DEFAULT_ECHO, amount: i / 10 }, reverb: i === 2 ? { amount: 1, seconds: 3, size: 2, highCut: 1500 } : DEFAULT_REVERB,
   }))
   const durations = new Map(stems.map(({ id, duration }) => [id, duration]))
   const layers: Bench = { ...EMPTY_BENCH, name: 'Crypt', credits: 'By me\n', bpm: 90, beatsPerBar: 3, bars: 7, quantize: 'loop', fade: 1.25, stems }

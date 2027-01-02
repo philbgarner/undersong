@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CellPainter, ListItem, UiNode } from 'atomic-tui'
 import {
-  Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Spacer, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
+  Button, Column, Draw, Dropdown, Label, Log, Menu, RadioGroup, Row, Scroll, Text, TextArea, TextField, TuiRoot, useGrid, useShortcut, useTheme,
 } from 'atomic-tui/react'
 import { BPM_MAX, BPM_MIN, guessGrids, type Quantize } from '../../src/index.ts'
 import { PRESETS, removeTrack, setTrackVolume } from '../../src/synth/index.ts'
@@ -9,24 +9,32 @@ import { Dialog, LitRow, Panel } from './frames.ts'
 import { AboutDialog, useAbout } from './AboutDialog.tsx'
 import { AudioEditor } from './AudioEditor.tsx'
 import { ArrangementEditor } from './ArrangementEditor.tsx'
-import { EffectsDialog } from './EffectsDialog.tsx'
 import { NumberField } from './NumberField.tsx'
 import { OnOver } from './Overlay.tsx'
 import { MetalDefs } from './hardware.tsx'
 import { LengthDialog } from './LengthDialog.tsx'
 import { LoopEditor } from './LoopEditor.tsx'
-import { areaList, areasFor, MODE_FADE, arrangementsWith, assetOf, cutsFrom, doubled, hasEffects, isCut, isInArea, isMade, playsLabel, stemLabel, stemSource, stemTree, withEffects, type Bench, type BenchStem, type Mode, type Plays } from './bench.ts'
+import { areaList, areasFor, MODE_FADE, arrangementsWith, assetOf, cutsFrom, doubled, hasEffects, isCut, isInArea, isMade, playsLabel, stemLabel, stemSource, stemTree, type Bench, type BenchStem, type Mode, type Plays } from './bench.ts'
 import { FONT_SIZES, fontSizeFits, MIN_COLS, MIN_ROWS, ROOMY_COLS, ROOMY_ROWS, useFontSize, type FontSize } from './fontSize.ts'
 import { usePlayKeys } from './keys.ts'
+import { MuteLamp, MuteLight, SoloLamp } from './Lamp.ts'
+import { WINDOW_IDS, WINDOW_NAMES, type Screen, type WindowId } from './layout.ts'
+import { LevelMeter } from './Meter.tsx'
 import { MenuBar, type BarMenu } from './MenuBar.tsx'
+import { Mixer } from './Mixer.tsx'
+import { masterPeaks, output } from './output.ts'
 import { savingOf, type Saving } from './SaveButton.tsx'
+import { Scope } from './Scope.tsx'
+import { EffectsWindow, KeyboardWindow, SynthWindow } from './SoundWindows.tsx'
 import { Tour, TOUR_STEPS } from './Tour.tsx'
 import { Fader } from './Turnable.tsx'
 import { ThemesDialog } from './ThemesDialog.tsx'
 import { useColours, type Colours } from './themes.ts'
 import { useStored } from './useStored.ts'
 import { useTour } from './useTour.ts'
-import { LOOP_VOLUME, METER_STEPS, START_VOLUME, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
+import { LOOP_VOLUME, METER_STEPS, START_VOLUME, stemNode, stemPeaks, useBench, useLive, type Live, type LiveStem } from './useBench.ts'
+import { DockedRoom, DockLight, StudioWindow, useLayouts, WindowsProvider, type Windows } from './windows.tsx'
+import { WindowsDialog } from './WindowsDialog.tsx'
 
 const playsItems = (areas: number): ListItem[] => [
   ...(['always', 'never', 'arrangement'] as const),
@@ -98,19 +106,6 @@ function Beats({ live, beatsPerBar, bars }: { live: Live; beatsPerBar: number; b
   return <Draw width="fill" height={2} draw={draw} />
 }
 
-function Meter({ level }: { level: number }) {
-  const { colors } = useTheme()
-  const draw = useCallback(
-    (painter: CellPainter) => {
-      const cells = Math.round((Math.min(level, METER_STEPS) / METER_STEPS) * painter.cols)
-      painter.fill(0, 0, painter.cols, 1, '■', { fg: colors.hover })
-      painter.fill(0, 0, cells, 1, '■', { fg: colors.good })
-    },
-    [level, colors],
-  )
-  return <Draw width={10} height={1} draw={draw} />
-}
-
 function status(live: LiveStem | undefined, playing: boolean): string {
   if (!live || !playing) return ''
   if (live.wait !== null) return `${live.target > 0 ? 'starts' : 'stops'} in ${live.wait} ${live.wait === 1 ? 'beat' : 'beats'}`
@@ -146,19 +141,27 @@ interface StemRowProps {
   onRemove(): void
   onEdit(): void
   onEffects(): void
+  onSynth(): void
+  isSelected: boolean
+  onSelect(): void
+  isMuted: boolean
+  onMute(): void
+  isSolo: boolean
+  onSolo(isMore: boolean): void
   saving: Saving
 }
 
 /** From here on there is room for a stem and its instrument in one row. */
-const ONE_ROW_COLS = 135
+const ONE_ROW_COLS = 142
 
 /** One row, or two where there is no room for that. */
-function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loading, onChange, onCopy, onRemove, onEdit, onEffects, saving }: StemRowProps) {
+function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loading, onChange, onCopy, onRemove, onEdit, onEffects, onSynth, isSelected, onSelect, isMuted, onMute, isSolo, onSolo, saving }: StemRowProps) {
   const [menu, setMenu] = useState(false)
   const opener = useRef<UiNode>(null)
   const items = useMemo<ListItem[]>(
     () => [
       { id: 'edit', label: stem.pattern ? 'Notes...' : stem.arrangement ? 'Arrangement...' : isCut(stem) ? 'Loop in the audio...' : 'Create loop from audio...' },
+      ...(stem.pattern ? [{ id: 'synth', label: 'Synth...' }] : []),
       { id: 'effects', label: 'Effects...', glyph: hasEffects(stem) ? '✓' : ' ' },
       ...(isMade(stem) ? [{ id: 'line', separator: true }, ...saving.items] : []),
     ],
@@ -174,7 +177,8 @@ function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loadi
   // A file that still goes by its own name needn't be named twice.
   const plain = !isMade(stem) && source === stem.name
   const instrument = (width: number) => <Label width={width} style={dim}>{plain ? '' : source}</Label>
-  const actions: Record<string, () => void> = { edit: onEdit, effects: onEffects }
+  const actions: Record<string, () => void> = { edit: onEdit, effects: onEffects, synth: onSynth }
+  const pick = <Button width={3} style={isSelected ? undefined : dim} onClick={onSelect}>{isSelected ? '●' : '○'}</Button>
   const lead = fold
     ? <Button width={3} onClick={fold.onToggle}>{fold.isOpen ? '▼' : '►'}</Button>
     : <Label width={3} style={dim}>{within ? (within.isLast ? ' └─' : ' ├─') : ''}</Label>
@@ -185,8 +189,16 @@ function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loadi
       start={within ? stem.volume : stem.pattern ? LOOP_VOLUME : 1} onChange={within?.onVolume ?? ((next) => onChange({ volume: next }))}
     />
   )
-  const meter = <Meter level={playing ? (live?.level ?? 0) : 0} />
-  const state = <Label width={18}>{stem.plays === 'arrangement' && !within ? 'in no arrangement' : status(live, playing)}</Label>
+  const peaks = stemPeaks(stem.id)
+  // In an arrangement that is silent, also when it is heard in another.
+  const meter = (
+    <Row>
+      <MuteLamp isMuted={isMuted} onClick={onMute} />
+      <SoloLamp isSolo={isSolo} onClick={onSolo} />
+      <LevelMeter width={roomy ? 8 : 10} name={`Level of ${stemLabel(stem)}`} read={() => (playing && live && live.level > 0 ? peaks() : [0, 0])} />
+    </Row>
+  )
+  const state = <Label width={17}>{stem.plays === 'arrangement' && !within ? 'in no arrangement' : isMuted && playing ? 'muted' : status(live, playing)}</Label>
   const edit = (
     <>
       <Button ref={opener} onClick={() => setMenu(true)}>Edit</Button>
@@ -199,9 +211,9 @@ function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loadi
     return (
       <OnOver value={setOver}>
         <LitRow width="fill" gap={1} isLit={isOver}>
-          {lead}
+          <Row>{pick}{lead}</Row>
           {name(20)}
-          {instrument(14)}
+          {instrument(13)}
           {plays}
           {volume}
           {meter}
@@ -218,16 +230,16 @@ function StemRow({ stem, within, fold, places, live, playing, roomy, wide, loadi
       <LitRow width="fill" isLit={isOver}>
         <Column>
           <Row gap={1}>
-            {lead}
+            <Row>{pick}{lead}</Row>
             {name(wide ? 20 : 14)}
-            {instrument(wide ? 14 : 6)}
+            {wide && instrument(14)}
             {plays}
             {edit}
             {copy}
             {remove}
           </Row>
           <Row gap={2}>
-            <Label width={2} />
+            <Label width={5} />
             {volume}
             {meter}
             {state}
@@ -242,18 +254,29 @@ interface StudioProps {
   colours: Colours
   fontSize: FontSize
   onFontSize(size: FontSize): void
+  bench: ReturnType<typeof useBench>
+  windows: Windows
+  mLight: 'muted' | 'on'
+  onMLight(next: 'muted' | 'on'): void
 }
 
-function Studio({ colours, fontSize, onFontSize }: StudioProps) {
-  const { cols, rows } = useGrid()
-  const roomy = cols >= ROOMY_COLS && rows >= ROOMY_ROWS
+/** The rows of the log where it is a part of the main screen. */
+const LOG_ROWS = 9
+
+/** Everything but what the windows need to know first. */
+function Screens({ colours, fontSize, onFontSize, bench, windows, mLight, onMLight }: StudioProps) {
+  const grid = useGrid()
+  const { room } = windows.arranged
+  const [cols, rows] = [room.cols, room.rows + 1]
+  // The log is in a window, or else below everything.
+  const hasLog = windows.isOpen('log')
+  const roomy = cols >= ROOMY_COLS && rows >= ROOMY_ROWS - (hasLog ? LOG_ROWS : 0)
   const { colors } = useTheme()
   const insideStyle = useMemo(
     () => ({ background: colors.accent, text: colors.accentText, hoverBg: colors.accent, pressedBg: colors.accent }),
     [colors],
   )
   const hint = useMemo(() => ({ text: colors.textDim }), [colors])
-  const bench = useBench()
   const { name, mode, bpm, beatsPerBar, bars, quantize, fade, areas, stems } = bench.bench
   const places = useMemo(() => playsItems(areas), [areas])
   // Arrangements can't be in one.
@@ -272,7 +295,9 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const [picking, setPicking] = useState(false)
   /** The new loop is to begin with a sound of the user's own. */
   const [withTone, setWithTone] = useState(false)
-  const [effects, setEffects] = useState<string | null>(null)
+  const [listed, setListed] = useState(false)
+  /** The stem that the windows are about. */
+  const [picked, setPicked] = useState<string | null>(null)
   /** The stem whose loop length is shown. */
   const [measured, setMeasured] = useState<string | null>(null)
   const [wrapped, setWrapped] = useStored('mix-tail', ['on', 'off'], 'off')
@@ -282,6 +307,12 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   const [removing, setRemoving] = useState<{ id: string; from: string } | null>(null)
   const { loading, edited, cutFrom } = bench
   const isEditing = edited !== undefined || cutFrom !== undefined
+  const selected = stems.find(({ id }) => id === picked) ?? edited ?? cutFrom ?? stems[0]
+  /** Opens a window about a stem. */
+  const openFor = (id: string, window: WindowId) => {
+    setPicked(id)
+    windows.show(window, true)
+  }
   const empty = stems.length === 0
   // Loops made here fit any tempo, so they say nothing about it. Nor does a recording that loops are cut out of.
   const files = useMemo(() => stems.filter((stem) => !isMade(stem) && cutsFrom({ stems }, assetOf(stem)).length === 0), [stems])
@@ -333,7 +364,17 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         })),
         { id: 'line-2', separator: true },
         { id: 'full', label: 'Full screen', glyph: isFull ? '✓' : ' ', disabled: !document.fullscreenEnabled },
+        { id: 'm-light', label: 'M lights up when on', glyph: mLight === 'on' ? '✓' : ' ' },
         { id: 'tour-start', label: 'Show the tour at the start', glyph: tour.hidden ? ' ' : '✓' },
+      ],
+    },
+    {
+      title: 'View',
+      items: [
+        ...WINDOW_IDS.map((id) => ({ id: `window-${id}`, label: WINDOW_NAMES[id], glyph: windows.isOpen(id) ? '✓' as const : ' ' as const })),
+        { id: 'line', separator: true },
+        { id: 'windows', label: 'Windows...' },
+        { id: 'layout', label: 'Reset layout' },
       ],
     },
     {
@@ -363,6 +404,10 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
     themes: () => setThemes(true),
     ...Object.fromEntries(FONT_SIZES.map((size) => [`size-${size}`, () => onFontSize(size)])),
     full: () => void (isFull ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {}),
+    'm-light': () => onMLight(mLight === 'on' ? 'muted' : 'on'),
+    ...Object.fromEntries(WINDOW_IDS.map((id) => [`window-${id}`, () => windows.show(id, !windows.isOpen(id))])),
+    windows: () => setListed(true),
+    layout: () => windows.reset(),
     'tour-start': () => tour.setHidden(!tour.hidden),
     timing: () => setTiming(true),
     about: about.show,
@@ -376,13 +421,14 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
   })
 
   useShortcut('n', () => setPicking(true), { enabled: !loading && !isEditing })
-  useShortcut('a', bench.newArrangement, { enabled: !loading && !isEditing && canArrange })
+  // While the keys are a piano, A is a note.
+  useShortcut('a', bench.newArrangement, { enabled: !loading && !isEditing && canArrange && !windows.isOpen('keyboard') })
 
   const volumeSlider = (
-    <Row gap={2}>
-      <Label>Volume</Label>
+    <Row gap={1}>
+      {grid.cols >= ROOMY_COLS && <Label>Volume</Label>}
       <Fader
-        name="Volume" width={17} valueWidth={4} min={0} max={1} step={0.01} value={volume} format={percent} start={START_VOLUME}
+        name="Volume" width={grid.cols >= ROOMY_COLS ? 26 : 10} valueWidth={grid.cols >= ROOMY_COLS ? 4 : 0} meter={masterPeaks} min={0} max={1} step={0.01} value={volume} format={percent} start={START_VOLUME}
         onChange={(next) => {
           setVolume(next)
           bench.setVolume(next)
@@ -419,9 +465,13 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onRemove={() => (parent ? setRemoving({ id: stem.id, from: parent.id }) : bench.removeStem(stem.id))}
       onEdit={() => {
         setWithTone(false)
+        setPicked(stem.id)
         bench.edit(stem.id)
       }}
-      onEffects={() => setEffects(stem.id)}
+      onEffects={() => openFor(stem.id, 'effects')} onSynth={() => openFor(stem.id, 'synth')}
+      isSelected={stem === selected} onSelect={() => setPicked(stem.id)}
+      isMuted={bench.listening.muted.has(stem.id)} onMute={() => bench.toggleMute(stem.id)}
+      isSolo={bench.listening.soloed.has(stem.id)} onSolo={(isMore) => bench.toggleSolo(stem.id, isMore)}
       saving={savingFor(stem.id, 'Save as ')}
     />
   )
@@ -469,10 +519,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           <Label>{roomy ? 'Project name' : 'Name'}</Label>
           <TextField width={roomy ? 24 : 18} maxLength={60} value={name} onChange={(next) => bench.change({ name: next })} />
           <Button onClick={() => setCredits(true)}> Credits... </Button>
-          <Spacer />
-          {roomy && volumeSlider}
         </Row>
-        {!roomy && volumeSlider}
       </Panel>
       <Panel title="Time">
         <Row gap={roomy ? 3 : 1}>
@@ -521,14 +568,15 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
           />
         </Row>
       </Panel>
-      <Panel title="What happened" height={9}>
-        <Log log={bench.log} />
-      </Panel>
+      {!hasLog && (
+        <Panel title="What happened" height={LOG_ROWS}>
+          <Log log={bench.log} />
+        </Panel>
+      )}
     </>
   )
 
   const measuredStem = stems.find((stem) => stem.id === measured)
-  const effected = stems.find((stem) => stem.id === effects)
   const removed = stems.find(({ id }) => id === removing?.id)
   const removedFrom = stems.find(({ id }) => id === removing?.from)
   const arranger = edited?.arrangement && (
@@ -537,7 +585,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       onChange={(arrangement) => bench.changeArrangement(edited.id, arrangement)}
       onRename={(next) => bench.changeStem(edited.id, { name: next })}
       onPlay={() => toggle()} transport={bench.transport}
-      saving={savingFor(edited.id)}
+      saving={savingFor(edited.id)} onSelect={setPicked}
       onDone={() => bench.edit(null)}
     />
   )
@@ -566,6 +614,7 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       saving={savingFor(edited.id)}
       onCuts={(cuts) => bench.changeStem(edited.id, cuts)} onShare={() => bench.shareEffects(edited.id)} onHold={bench.holdNote}
       onDone={() => bench.edit(null)}
+      drumSolo={bench.drumSolo} onDrumSolo={(drum, isMore) => bench.toggleDrumSolo(edited.id, drum, isMore)}
       onTry={bench.tryNotes} onTryNote={(pattern, note) => bench.tryNote(pattern, note, bench.bench)}
       sounds={stems.filter((stem) => stem.id !== edited.id && !isCut(stem)).map((stem) => ({ id: stem.id, name: stemLabel(stem) }))} onLoad={bench.loadSource} startWithTone={withTone}
     />
@@ -573,9 +622,40 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
 
   return (
     <Column width="fill" height="fill" align="stretch">
-      <MetalDefs />
-      <MenuBar menus={menus} onSelect={run} status={`${name || 'No name'}${bench.unsaved ? ' (not saved)' : ''}`} />
-      {roomy && !editor ? panels : <Scroll><Column width="fill" align="stretch">{editor ?? panels}</Column></Scroll>}
+      <MenuBar menus={menus} onSelect={run} status={grid.cols >= ROOMY_COLS ? `${name || 'No name'}${bench.unsaved ? ' (not saved)' : ''}` : bench.unsaved ? '*' : ''}>{volumeSlider}</MenuBar>
+      <DockedRoom>
+        {roomy && !editor ? panels : <Scroll><Column width="fill" align="stretch">{editor || panels}</Column></Scroll>}
+      </DockedRoom>
+      <StudioWindow id="scope">
+        {(inside) => <Scope {...inside} master={output} stem={selected && { name: stemLabel(selected), node: stemNode(selected.id) }} />}
+      </StudioWindow>
+      <StudioWindow id="mixer">
+        {(inside) => (
+          <Mixer
+            {...inside} bench={bench.bench} listening={bench.listening} selected={selected?.id} onSelect={setPicked} onMute={bench.toggleMute} onSolo={bench.toggleSolo}
+            onVolume={(id, next) => bench.changeStem(id, { volume: next })}
+          />
+        )}
+      </StudioWindow>
+      <StudioWindow id="log">{() => <Log log={bench.log} />}</StudioWindow>
+      {!edited?.pattern && (
+        <>
+          <StudioWindow id="synth" about={selected && stemLabel(selected)}>
+            {(inside) => <SynthWindow {...inside} stem={selected} onChange={(part) => selected && bench.changeStem(selected.id, part)} />}
+          </StudioWindow>
+          <StudioWindow id="effects" about={selected && stemLabel(selected)}>
+            {(inside) => (
+              <EffectsWindow
+                {...inside} stem={selected} bpm={bpm} onChange={(part) => selected && bench.changeStem(selected.id, part)} onShare={() => selected && bench.shareEffects(selected.id)}
+                hasOwnVolume={selected !== undefined && (selected.plays === 'always' || isInArea(selected.plays)) && arrangementsWith(bench.bench, selected.id).length > 0}
+              />
+            )}
+          </StudioWindow>
+          <StudioWindow id="keyboard" about={selected && stemLabel(selected)}>{(inside) => <KeyboardWindow {...inside} stem={selected} onHold={bench.holdNote} />}</StudioWindow>
+        </>
+      )}
+      <DockLight />
+      <WindowsDialog open={listed} windows={windows} onClose={() => setListed(false)} />
       <Tour tour={tour} />
       <Dialog
         open={bench.waiting !== null}
@@ -596,12 +676,12 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         onClose={() => setRemoving(null)}
       />
       <Dialog
-        open={credits} title="Credits" width={Math.min(66, cols - 2)} maxWidth={66} buttons={CLOSE}
+        open={credits} title="Credits" width={Math.min(66, grid.cols - 2)} maxWidth={66} buttons={CLOSE}
         onSelect={() => setCredits(false)} onClose={() => setCredits(false)}
       >
         <Text>Who made the music, how it may be used, and where to find them. It is saved in the project as CREDITS.txt.</Text>
         <TextArea
-          width="fill" height={Math.min(12, rows - 9)} maxLength={20_000} placeholder={CREDITS_HINT}
+          width="fill" height={Math.min(12, grid.rows - 9)} maxLength={20_000} placeholder={CREDITS_HINT}
           value={bench.bench.credits} onChange={(next) => bench.change({ credits: next })}
         />
       </Dialog>
@@ -655,13 +735,6 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
         stem={measuredStem} grid={bench.bench} onClose={() => setMeasured(null)}
         onBars={(next) => measured !== null && bench.setLoopBars(measured, next)}
       />
-      <EffectsDialog
-        stem={effected} onClose={() => setEffects(null)}
-        onEffects={(change) => effected && bench.changeStem(effected.id, withEffects(effected, change))}
-        onPattern={(pattern) => effected && bench.changeStem(effected.id, { pattern })}
-        onCuts={(cuts) => effected && bench.changeStem(effected.id, cuts)} onShare={() => effected && bench.shareEffects(effected.id)}
-        onVolume={effected && (effected.plays === 'always' || isInArea(effected.plays)) && arrangementsWith(bench.bench, effected.id).length > 0 ? (next) => bench.changeStem(effected.id, { volume: next }) : undefined}
-      />
       <Dialog
         open={timing} title="BPM, beats and bars" message={TIMING_HELP} buttons={CLOSE}
         onSelect={() => setTiming(false)} onClose={() => setTiming(false)}
@@ -669,6 +742,22 @@ function Studio({ colours, fontSize, onFontSize }: StudioProps) {
       <ThemesDialog open={themes} onClose={() => setThemes(false)} colours={colours} />
       <AboutDialog open={about.open} onClose={about.close} />
     </Column>
+  )
+}
+
+function Studio(props: Pick<StudioProps, 'colours' | 'fontSize' | 'onFontSize'>) {
+  const bench = useBench()
+  const { edited, cutFrom } = bench
+  const screen: Screen = cutFrom ? 'audio' : edited?.arrangement ? 'arrangement' : edited?.pattern ? (edited.pattern.drums ? 'drums' : 'notes') : 'main'
+  const windows = useLayouts(screen)
+  const [mLight, setMLight] = useStored('m-light', ['muted', 'on'], 'muted')
+  return (
+    <WindowsProvider value={windows}>
+      <MuteLight value={mLight}>
+        <MetalDefs />
+        <Screens {...props} bench={bench} windows={windows} mLight={mLight} onMLight={setMLight} />
+      </MuteLight>
+    </WindowsProvider>
   )
 }
 
